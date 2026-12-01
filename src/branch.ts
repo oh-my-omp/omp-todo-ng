@@ -23,6 +23,7 @@ export type SeenList = { readonly key: string; readonly state: TodoNgState };
 
 export type PlanningFacts = {
 	readonly delivered: string | null;
+	readonly deliveredOverdue: readonly string[];
 	readonly seen: SeenList | null;
 	readonly recovered: boolean;
 };
@@ -66,7 +67,7 @@ function emptyAccumulator(): Accumulator {
 		remindersSinceUserMessage: 0,
 		commitShas: new Set(),
 		modelsSinceCommit: [],
-		planning: { delivered: null, seen: null, recovered: true },
+		planning: { delivered: null, deliveredOverdue: [], seen: null, recovered: true },
 		facts: undefined,
 	};
 }
@@ -120,12 +121,19 @@ function foldState(acc: Accumulator, entry: SessionEntry, record: BranchRecord |
 
 function foldPlanning(acc: Accumulator, entry: SessionEntry): void {
 	if (entry.type === "compaction" || entry.type === "branch_summary") {
-		acc.planning = { ...acc.planning, recovered: false };
+		acc.planning = { ...acc.planning, deliveredOverdue: [], recovered: false };
 		return;
 	}
 	if (entry.type !== "custom" || entry.customType !== PLANNING_DELIVERY_TYPE) return;
 	const parsed = planningDeliverySchema.safeParse(entry.data);
-	if (parsed.success) acc.planning = { delivered: parsed.data.key, seen: { key: parsed.data.key, state: acc.state }, recovered: true };
+	if (parsed.success) {
+		acc.planning = {
+			delivered: parsed.data.key,
+			deliveredOverdue: parsed.data.overdue ?? [],
+			seen: { key: parsed.data.key, state: acc.state },
+			recovered: true,
+		};
+	}
 }
 
 function foldModels(acc: Accumulator, entry: SessionEntry, record: BranchRecord | undefined): void {
@@ -194,7 +202,7 @@ export function foldBranch(entries: readonly SessionEntry[]): BranchFacts {
 	return factsOf(acc);
 }
 
-export type FactsAtEntry = Pick<BranchFacts, "state" | "waits">;
+export type FactsAtEntry = Pick<BranchFacts, "state" | "waits" | "overtimeWarned">;
 
 export function foldBranchAt(entries: readonly SessionEntry[], indices: ReadonlySet<number>): Map<number, FactsAtEntry> {
 	const acc = emptyAccumulator();
@@ -203,7 +211,7 @@ export function foldBranchAt(entries: readonly SessionEntry[], indices: Readonly
 		const entry = entries[index];
 		if (entry === undefined) continue;
 		foldEntry(acc, entry);
-		if (indices.has(index)) facts.set(index, { state: acc.state, waits: waitsOf(acc) });
+		if (indices.has(index)) facts.set(index, { state: acc.state, waits: waitsOf(acc), overtimeWarned: new Set(acc.overtimeWarned) });
 	}
 	return facts;
 }

@@ -30,7 +30,7 @@ Do not lower the expected outcome, acceptance criteria or quality, and do not re
 }
 
 export function registerOvertime(pi: ExtensionAPI): void {
-	const deltas = createDeltaStream("omp-todo-ng/overtime");
+	const deltas = createDeltaStream(OVERTIME_TYPE);
 	let active: DeadlineBinding | undefined;
 	const pending = new Set<string>();
 	const cancelTimer = (binding: DeadlineBinding): void => {
@@ -85,10 +85,7 @@ export function registerOvertime(pi: ExtensionAPI): void {
 							});
 							if (notice === undefined) continue;
 							pending.add(estimate.budgetId);
-							pi.sendMessage(
-								{ ...notice.message, customType: OVERTIME_TYPE, display: true, details },
-								binding.ctx.isIdle() ? { deliverAs: "nextTurn", triggerTurn: false } : { deliverAs: "aside" },
-							);
+							pi.sendMessage({ ...notice.message, display: true, details }, { deliverAs: "aside" });
 						} catch (error) {
 							pending.delete(estimate.budgetId);
 							throw error;
