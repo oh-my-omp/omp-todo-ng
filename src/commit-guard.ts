@@ -13,6 +13,10 @@ const INERT_NOTES = {
 	foreign: "Nothing to commit: none of the uncommitted changes are this agent's, so the commit committed nothing.",
 } as const;
 
+function jujutsuNote(root: string): string {
+	return `${root} is a Git checkout colocated with Jujutsu, where git commits would duplicate Jujutsu's working-copy change: this completion committed nothing; commit with \`jj commit\` or \`jj split\`.`;
+}
+
 const COMMITS_OFF =
 	"The project config turns completion commits off (effects.commit is false): the commit clause was ignored and nothing was committed.";
 
@@ -49,6 +53,8 @@ async function completeWithCommit(
 		switch (state.kind) {
 			case "failed":
 				return reject(state.message);
+			case "jujutsu":
+				return allow(jujutsuNote(state.root));
 			case "no-repository":
 			case "clean":
 			case "foreign":
@@ -83,6 +89,8 @@ async function completeWithCommit(
 			);
 		case "inert":
 			return allow(INERT_NOTES[outcome.because]);
+		case "jujutsu":
+			return allow(jujutsuNote(outcome.root));
 		case "failed":
 			return reject(outcome.message);
 		default: {

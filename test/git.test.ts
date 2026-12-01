@@ -495,6 +495,53 @@ describe("a session without a change record", () => {
 	});
 });
 
+async function colocateJujutsu(cwd: string): Promise<void> {
+	await Bun.write(join(cwd, ".jj", ".gitignore"), "/*\n");
+	await Bun.write(join(cwd, ".jj", "repo", "store", "type"), "git");
+	await Bun.write(join(cwd, ".jj", "repo", "store", "git_target"), "../../../.git");
+	await Bun.write(join(cwd, ".jj", "working_copy", "checkout"), "");
+}
+
+describe("a Git checkout colocated with Jujutsu", () => {
+	const note =
+		"is a Git checkout colocated with Jujutsu, where git commits would duplicate Jujutsu's working-copy change: this completion committed nothing; commit with `jj commit` or `jj split`.";
+
+	test("a completion without commit over this agent's uncommitted work completes with the Jujutsu note", async () => {
+		const cwd = await repository({ "a.txt": "one\n" });
+		await colocateJujutsu(cwd);
+		const harness = await fixture(cwd);
+		await harness.plan("Implement");
+		await harness.edit("a.txt", "two\n");
+
+		const result = await harness.done("t1");
+		expect(result.isError).not.toBe(true);
+		expect(textOf(result)).toContain(note);
+		expect(textOf(result)).not.toContain("Cannot read the working tree");
+		expect(itemOf(harness.snapshot(), "Implement").status).toBe("completed");
+		expect(await git(cwd, "status", "--porcelain")).toBe("M a.txt");
+	});
+
+	for (const commit of [{ message: "Change a" }, { message: "Change a", paths: ["a.txt"] }]) {
+		test(`a completion with commit ${JSON.stringify(commit)} commits nothing and records no commit`, async () => {
+			const cwd = await repository({ "a.txt": "one\n" });
+			await colocateJujutsu(cwd);
+			const harness = await fixture(cwd);
+			await harness.plan("Implement");
+			const head = await git(cwd, "rev-parse", "HEAD");
+			await harness.edit("a.txt", "two\n");
+
+			const result = await harness.done("t1", commit);
+			expect(result.isError).not.toBe(true);
+			expect(textOf(result)).toContain(note);
+			const item = itemOf(harness.snapshot(), "Implement");
+			expect(item.status).toBe("completed");
+			expect(item.commit).toBeNull();
+			expect(await git(cwd, "rev-parse", "HEAD")).toBe(head);
+			expect(await git(cwd, "status", "--porcelain")).toBe("M a.txt");
+		});
+	}
+});
+
 describe("a HEAD that moves while the commit is built", () => {
 	async function moveHeadOnce(cwd: string, file: string): Promise<void> {
 		const marker = join(cwd, ".git", "head-moved");
