@@ -1,3 +1,4 @@
+import { realpath } from "node:fs/promises";
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { commitSelection } from "@oh-my-pi/pi-coding-agent/commit/selective/apply";
 import { createDraft, type Draft } from "@oh-my-pi/pi-coding-agent/commit/selective/draft";
@@ -13,6 +14,7 @@ export type AgentRef = Pick<ExtensionContext["agent"], "id" | "parentId">;
 export type WorkState =
 	| { readonly kind: "no-repository" }
 	| { readonly kind: "failed"; readonly message: string }
+	| { readonly kind: "jujutsu"; readonly root: string }
 	| { readonly kind: "clean"; readonly root: string }
 	| { readonly kind: "foreign"; readonly root: string }
 	| { readonly kind: "own"; readonly root: string }
@@ -21,10 +23,12 @@ export type WorkState =
 export type CommitOutcome =
 	| { readonly kind: "committed"; readonly root: string; readonly commit: CommitRecord }
 	| { readonly kind: "inert"; readonly because: "no-repository" | "clean" | "foreign" }
+	| { readonly kind: "jujutsu"; readonly root: string }
 	| { readonly kind: "failed"; readonly message: string };
 
 type DraftOutcome =
 	| { readonly kind: "no-repository" }
+	| { readonly kind: "jujutsu"; readonly root: string }
 	| { readonly kind: "failed"; readonly message: string }
 	| { readonly kind: "drafted"; readonly draft: Draft; readonly journal: ChangeJournal | null };
 
@@ -41,8 +45,16 @@ function failureText(error: unknown): string {
 	return error.stderr.trim() || error.stdout.trim() || error.message.trim() || `exit code ${error.exitCode}`;
 }
 
+async function colocatedWithJujutsu(root: string): Promise<boolean> {
+	const jujutsuRoot = vcs.jj(root)?.root();
+	return jujutsuRoot !== undefined && (await realpath(jujutsuRoot)) === (await realpath(root));
+}
+
 async function draftOf(cwd: string, artifactsDir: string | null, agent: AgentRef): Promise<DraftOutcome> {
-	if (repositoryAt(cwd) === null) return { kind: "no-repository" };
+	const repository = repositoryAt(cwd);
+	if (repository === null) return { kind: "no-repository" };
+	const root = repository.info().repoRoot;
+	if (await colocatedWithJujutsu(root)) return { kind: "jujutsu", root };
 	const journal = artifactsDir === null ? null : ChangeJournal.at(artifactsDir);
 	try {
 		return { kind: "drafted", draft: await createDraft({ cwd, journal, caller: agent.id }), journal };
@@ -126,7 +138,7 @@ export async function commitCompletion(
 ): Promise<CommitOutcome> {
 	const drafted = await draftOf(cwd, artifactsDir, agent);
 	if (drafted.kind === "no-repository") return { kind: "inert", because: "no-repository" };
-	if (drafted.kind === "failed") return drafted;
+	if (drafted.kind === "jujutsu" || drafted.kind === "failed") return drafted;
 	const { draft, journal } = drafted;
 	const root = draft.root;
 	if (draft.paths.length === 0) return { kind: "inert", because: "clean" };
