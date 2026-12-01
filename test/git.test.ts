@@ -279,6 +279,59 @@ describe("the git association of a completion", () => {
 		expect(await git(harness.cwd, "status", "--porcelain")).toBe("M c.txt");
 	});
 
+	describe("scoped paths over a file that also holds lines this agent did not write", () => {
+		const lines = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n";
+
+		test("lines changed before this agent's first edit refuse the paths form, and the commit without paths takes only this agent's lines", async () => {
+			const harness = await fixture(await repository({ "a.txt": lines }));
+			await harness.plan("Implement");
+			const head = await git(harness.cwd, "rev-parse", "HEAD");
+			await Bun.write(join(harness.cwd, "a.txt"), lines.replace("eight\n", "eight theirs\n"));
+			await harness.edit("a.txt", lines.replace("one\n", "one mine\n").replace("eight\n", "eight theirs\n"));
+
+			const refused = await harness.done("t1", { message: "Change a", paths: ["a.txt"] });
+			expect(refused.isError).toBe(true);
+			expect(textOf(refused)).toContain("commit.paths names a.txt, which also holds changes this agent did not make");
+			expect(textOf(refused)).toContain("omit commit.paths to commit only this agent's changes");
+			expect(itemOf(harness.snapshot(), "Implement").status).not.toBe("completed");
+			expect(await git(harness.cwd, "rev-parse", "HEAD")).toBe(head);
+
+			const committed = await harness.done("t1", { message: "Change only my line" });
+			expect(committed.isError).not.toBe(true);
+			expect(await git(harness.cwd, "show", "HEAD:a.txt")).toBe(lines.replace("one\n", "one mine\n").trimEnd());
+			expect(await git(harness.cwd, "status", "--porcelain")).toBe("M a.txt");
+			expect(commitOf(harness, "Implement").scope).toEqual({ kind: "all" });
+		});
+
+		test("another agent's recorded lines refuse the paths form and name that agent", async () => {
+			const harness = await fixture(await repository({ "a.txt": lines }));
+			await harness.plan("Implement");
+			const head = await git(harness.cwd, "rev-parse", "HEAD");
+			const mine = lines.replace("one\n", "one mine\n");
+			await harness.edit("a.txt", mine);
+			const theirs = mine.replace("eight\n", "eight theirs\n");
+			const artifacts = harness.session.sessionManager.getArtifactsDir();
+			if (artifacts === null) throw new Error("Expected a journaled session");
+			ChangeJournal.at(artifacts).recordChange({
+				agent: "2-Other",
+				parent: "9-Elsewhere",
+				tool: "edit",
+				path: join(harness.cwd, "a.txt"),
+				before: mine,
+				after: theirs,
+			});
+			await Bun.write(join(harness.cwd, "a.txt"), theirs);
+
+			const refused = await harness.done("t1", { message: "Change a", paths: ["a.txt"] });
+			expect(refused.isError).toBe(true);
+			expect(textOf(refused)).toContain("commit.paths names a.txt");
+			expect(textOf(refused)).toContain("2-Other");
+			expect(itemOf(harness.snapshot(), "Implement").status).not.toBe("completed");
+			expect(await git(harness.cwd, "rev-parse", "HEAD")).toBe(head);
+			expect(await git(harness.cwd, "status", "--porcelain")).toBe("M a.txt");
+		});
+	});
+
 	describe("scoped paths resolve as git pathspecs from the session directory", () => {
 		const files = {
 			"src/a.ts": "one\n",
