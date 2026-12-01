@@ -21,7 +21,7 @@ export const overtimeDetailsSchema = z.object({
 	elapsedMs: z.number(),
 });
 
-export const planningDeliverySchema = z.object({ key: z.string() });
+export const planningDeliverySchema = z.object({ key: z.string(), overdue: z.array(z.string()).optional() });
 
 export const TODO_STATUSES = ["pending", "in_progress", "completed", "abandoned"] as const;
 export type TodoStatus = (typeof TODO_STATUSES)[number];
@@ -163,6 +163,20 @@ export function dueAt(item: TodoItem, now: number, waits: readonly AskWait[] = [
 	const { estimate, progress } = item;
 	if (estimate.kind === "missing" || progress.status !== "in_progress" || progress.runningSince === null) return undefined;
 	return now + estimate.minutes * 60_000 - elapsedOf(progress, now, waits);
+}
+
+const NO_WARNED: ReadonlySet<string> = new Set();
+
+export function isItemOverdue(
+	item: TodoItem,
+	now: number,
+	waits: readonly AskWait[] = [],
+	warned: ReadonlySet<string> = NO_WARNED,
+): boolean {
+	if (item.progress.status !== "in_progress" || item.estimate.kind === "missing") return false;
+	if (warned.has(item.estimate.budgetId)) return true;
+	const due = dueAt(item, now, waits);
+	return due !== undefined && now >= due;
 }
 
 export type TodoPhase = { readonly name: string; readonly items: readonly TodoItem[] };
@@ -420,6 +434,16 @@ export function actionableItems(state: TodoNgState): { readonly phase: string; r
 export function unexplainedItems(state: TodoNgState): TodoItem[] {
 	if (state.kind === "empty") return [];
 	return state.phases.flatMap((phase) => phase.items.filter((item) => item.explanation.kind === "missing"));
+}
+
+export function overdueItems(
+	state: TodoNgState,
+	now: number,
+	waits: readonly AskWait[] = [],
+	warned: ReadonlySet<string> = NO_WARNED,
+): TodoItem[] {
+	if (state.kind === "empty") return [];
+	return state.phases.flatMap((phase) => phase.items.filter((item) => isItemOverdue(item, now, waits, warned)));
 }
 
 export function goalLines(goal: TodoGoal): string[] {

@@ -3,12 +3,20 @@ import { defineStatefulHarnessHandoff, registerCompactHandoff } from "../omomp-s
 import { type BranchFacts, branchFacts, foldBranch } from "./branch.ts";
 import { liveState } from "./commit.ts";
 import { errorText } from "./errors.ts";
-import { currentTimeLine, formatCompactView, formatFullView } from "./format.ts";
+import { currentTimeLine, formatCompactView, formatFullView, type OvertimeView } from "./format.ts";
 import { worktreeScope } from "./git.ts";
 import { projectConfigProblem, readProjectConfig } from "./project-config.ts";
 import { parentCwdOf, sessionOf } from "./session.ts";
 import { readSettings } from "./settings.ts";
-import { explanationValue, PLANNING_DELIVERY_TYPE, roundOf, semanticStateKey, type TodoNgState } from "./state.ts";
+import {
+	type AskWait,
+	explanationValue,
+	overdueItems,
+	PLANNING_DELIVERY_TYPE,
+	roundOf,
+	semanticStateKey,
+	type TodoNgState,
+} from "./state.ts";
 import { previewTodo } from "./tool.ts";
 
 export const PLANNING_SOURCE = "omp-todo-ng/planning";
@@ -45,7 +53,7 @@ const FULL_SNAPSHOT_LINE =
 
 const FULL_PREAMBLE = `${FULL_SNAPSHOT_LINE} ${COMPACT_PREAMBLE}`;
 
-type Reminder = { readonly key: string; readonly body: string };
+type Reminder = { readonly key: string; readonly overdue: readonly string[]; readonly body: string };
 
 function changedPendingExplanations(seen: TodoNgState | undefined, current: TodoNgState): Set<string> {
 	const changed = new Set<string>();
@@ -70,29 +78,62 @@ function ownSession(ctx: ExtensionContext): AgentSession {
 }
 
 function deliver(session: AgentSession, delivered: string | null, reminder: Reminder): string {
-	session.sessionManager.appendCustomEntry(PLANNING_DELIVERY_TYPE, { key: reminder.key });
+	session.sessionManager.appendCustomEntry(PLANNING_DELIVERY_TYPE, {
+		key: reminder.key,
+		...(reminder.overdue.length > 0 ? { overdue: reminder.overdue } : {}),
+	});
 	const supersede = delivered === null ? "" : `${SUPERSEDE_LINE}\n\n`;
 	return `<system-reminder source="${PLANNING_SOURCE}">\n${supersede}${reminder.body}\n</system-reminder>`;
 }
 
-type Moment = { readonly now: number; readonly facts: BranchFacts; readonly state: TodoNgState; readonly key: string };
+type Moment = {
+	readonly now: number;
+	readonly facts: BranchFacts;
+	readonly state: TodoNgState;
+	readonly key: string;
+	readonly overtime: OvertimeView;
+	readonly overdue: readonly string[];
+};
 
-function momentOf(session: AgentSession): Moment {
+function overdueKeys(state: TodoNgState, now: number, waits: readonly AskWait[], warned: ReadonlySet<string>, enabled: boolean): string[] {
+	if (!enabled) return [];
+	return overdueItems(state, now, waits, warned).map((item) =>
+		item.estimate.kind === "estimated" ? `${item.id}:${item.estimate.budgetId}` : item.id,
+	);
+}
+
+function momentOf(session: AgentSession, cwd: string): Moment {
 	const now = Date.now();
 	const facts = branchFacts(session.sessionManager);
 	const state = liveState(session);
-	return { now, facts, state, key: semanticStateKey(state, now, facts.waits) };
+	const project = readProjectConfig({ warn: () => {} }, cwd);
+	const overtime: OvertimeView = {
+		enabled: project.kind === "ok" && project.config.effects.overtime,
+		warned: facts.overtimeWarned,
+	};
+	return {
+		now,
+		facts,
+		state,
+		key: semanticStateKey(state, now, facts.waits),
+		overtime,
+		overdue: overdueKeys(state, now, facts.waits, facts.overtimeWarned, overtime.enabled),
+	};
 }
 
-function recovery({ now, facts, state, key }: Moment): Reminder {
+function recovery({ now, facts, state, key, overtime, overdue }: Moment): Reminder {
 	const round = roundOf(state);
 	switch (round) {
 		case "empty":
-			return { key, body: `${currentTimeLine(now)}\n${INIT_REMINDER}` };
+			return { key, overdue, body: `${currentTimeLine(now)}\n${INIT_REMINDER}` };
 		case "closed":
-			return { key, body: formatFullView(state, now, facts.waits, { preamble: `${FULL_SNAPSHOT_LINE} ${CLOSED_REMINDER}` }) };
+			return {
+				key,
+				overdue,
+				body: formatFullView(state, now, facts.waits, { preamble: `${FULL_SNAPSHOT_LINE} ${CLOSED_REMINDER}`, overtime }),
+			};
 		case "open":
-			return { key, body: formatFullView(state, now, facts.waits, { preamble: FULL_PREAMBLE }) };
+			return { key, overdue, body: formatFullView(state, now, facts.waits, { preamble: FULL_PREAMBLE, overtime }) };
 		default: {
 			const unreachable: never = round;
 			throw new Error(`Unexpected todo round: ${String(unreachable)}`);
@@ -100,20 +141,22 @@ function recovery({ now, facts, state, key }: Moment): Reminder {
 	}
 }
 
-function listReminder({ now, facts, state, key }: Moment): Reminder | undefined {
+function listReminder({ now, facts, state, key, overtime, overdue }: Moment): Reminder | undefined {
 	if (state.kind === "empty") {
-		return facts.planning.delivered === "empty" ? undefined : { key, body: `${currentTimeLine(now)}\n${INIT_REMINDER}` };
+		return facts.planning.delivered === "empty" ? undefined : { key, overdue, body: `${currentTimeLine(now)}\n${INIT_REMINDER}` };
 	}
-	if (roundOf(state) === "closed") return { key, body: `${currentTimeLine(now)}\n${CLOSED_REMINDER}` };
+	if (roundOf(state) === "closed") return { key, overdue, body: `${currentTimeLine(now)}\n${CLOSED_REMINDER}` };
 	const body = formatCompactView(state, now, facts.waits, {
 		preamble: COMPACT_PREAMBLE,
 		highlightExplanations: changedPendingExplanations(facts.planning.seen?.state, state),
+		overtime,
 	});
-	return { key, body };
+	return { key, overdue, body };
 }
 
 export function registerPlanning(pi: ExtensionAPI): void {
 	let batch: string | undefined;
+	let batchOverdue: readonly string[] | undefined;
 	const pending = new WeakMap<SessionManager, TodoNgState>();
 	const settled = (ctx: ExtensionContext): void => {
 		const session = sessionOf(ctx.agent.id);
@@ -124,9 +167,13 @@ export function registerPlanning(pi: ExtensionAPI): void {
 		if (event.reason === "revive") return;
 		try {
 			const session = ownSession(ctx);
-			const moment = momentOf(session);
+			const moment = momentOf(session, ctx.cwd);
 			const { planning } = moment.facts;
-			const reminder = !planning.recovered ? recovery(moment) : moment.key === planning.delivered ? undefined : listReminder(moment);
+			const reminder = !planning.recovered
+				? recovery(moment)
+				: moment.key === planning.delivered && moment.overdue.length === 0
+					? undefined
+					: listReminder(moment);
 			if (reminder === undefined) return;
 			return {
 				message: {
@@ -189,14 +236,20 @@ export function registerPlanning(pi: ExtensionAPI): void {
 		settled(ctx);
 		try {
 			const session = ownSession(ctx);
-			const moment = momentOf(session);
+			const moment = momentOf(session, ctx.cwd);
 			const { planning } = moment.facts;
+			const sameOverdue = Bun.deepEquals(moment.overdue, batchOverdue ?? planning.deliveredOverdue);
 			let reminder: Reminder | undefined;
 			if (!planning.recovered) reminder = recovery(moment);
-			else if (event.toolName === "todo" && event.isError !== true) batch = moment.key;
-			else if (moment.key !== batch && moment.key !== planning.seen?.key) reminder = listReminder(moment);
+			else if (event.toolName === "todo" && event.isError !== true) {
+				batch = moment.key;
+				batchOverdue = moment.overdue;
+			} else if ((moment.key !== batch && moment.key !== planning.seen?.key) || (moment.overdue.length > 0 && !sameOverdue)) {
+				reminder = listReminder(moment);
+			}
 			if (reminder === undefined) return undefined;
 			batch = reminder.key;
+			batchOverdue = reminder.overdue;
 			return { additionalContext: deliver(session, planning.delivered, reminder) };
 		} catch (error) {
 			pi.logger.warn("todo-ng todo snapshot reminder failed", { error: errorText(error) });
@@ -205,6 +258,7 @@ export function registerPlanning(pi: ExtensionAPI): void {
 	pi.on("turn_start", (_event, ctx) => {
 		settled(ctx);
 		batch = undefined;
+		batchOverdue = undefined;
 	});
 	pi.on("turn_end", (_event, ctx) => settled(ctx));
 

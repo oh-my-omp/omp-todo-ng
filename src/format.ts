@@ -5,12 +5,15 @@ import {
 	dueAt,
 	explanationText,
 	goalLines,
+	isItemOverdue,
 	isOpen,
 	type TodoItem,
 	type TodoNgState,
 	type TodoPhase,
 	unexplainedItems,
 } from "./state.ts";
+
+export type OvertimeView = { readonly enabled: boolean; readonly warned?: ReadonlySet<string> };
 
 const isClosed = (item: TodoItem): boolean => !isOpen(item.progress.status);
 
@@ -117,6 +120,20 @@ function defectLines(state: Extract<TodoNgState, { kind: "list" }>): string[] {
 	return lines;
 }
 
+export function overdueLines(items: readonly TodoItem[], now: number, waits: readonly AskWait[] = [], overtime?: OvertimeView): string[] {
+	if (!overtime?.enabled) return [];
+	const overdue = items.filter((item) => isItemOverdue(item, now, waits, overtime.warned));
+	if (overdue.length === 0) return [];
+	const labels = overdue.map((item) => {
+		const due = dueAt(item, now, waits);
+		const since = due === undefined ? "" : ` (overdue since ${formatClock(due, now)})`;
+		return `[${item.id}] ${JSON.stringify(item.title)}${since}`;
+	});
+	return [
+		`Overdue active item(s) (${overdue.length}): ${labels.join(", ")}. Investigate why it overran, state the cause and your approach in your next message, decide whether the approach must change, and add remaining work as new items with add (its estimate is closed); do not lower scope, criteria, or quality.`,
+	];
+}
+
 function indentMultiline(prefix: string, text: string): string {
 	const continuation = " ".repeat(prefix.length);
 	return `${prefix}${text.replaceAll("\n", `\n${continuation}`)}`;
@@ -144,6 +161,7 @@ export type CompactViewOptions = {
 	readonly readOnly?: boolean;
 	readonly preamble?: string;
 	readonly highlightExplanations?: ReadonlySet<string>;
+	readonly overtime?: OvertimeView;
 };
 
 export function formatCompactView(
@@ -204,6 +222,14 @@ export function formatCompactView(
 	}
 
 	lines.push(...defectLines(state));
+	lines.push(
+		...overdueLines(
+			phases.flatMap((phase) => phase.items),
+			now,
+			waits,
+			options.overtime,
+		),
+	);
 	if (options.notes !== undefined && options.notes.length > 0) lines.push(...options.notes);
 
 	const omitted: string[] = [];
@@ -215,7 +241,7 @@ export function formatCompactView(
 	return lines.join("\n");
 }
 
-export function formatOpenView(state: TodoNgState, now: number, waits: readonly AskWait[] = []): string {
+export function formatOpenView(state: TodoNgState, now: number, waits: readonly AskWait[] = [], overtime?: OvertimeView): string {
 	const lines: string[] = [currentTimeLine(now)];
 	if (state.kind === "empty") {
 		lines.push("Todo list is empty.");
@@ -238,6 +264,14 @@ export function formatOpenView(state: TodoNgState, now: number, waits: readonly 
 	}
 
 	lines.push(...defectLines(state));
+	lines.push(
+		...overdueLines(
+			phases.flatMap((phase) => phase.items),
+			now,
+			waits,
+			overtime,
+		),
+	);
 	if (omittedClosed) {
 		lines.push('Closed items omitted. Call todo({}) or todo({ view: "<phase>" }) to inspect completed/abandoned items.');
 	}
@@ -248,7 +282,7 @@ export function formatFullView(
 	state: TodoNgState,
 	now: number,
 	waits: readonly AskWait[] = [],
-	options: { readonly preamble?: string } = {},
+	options: { readonly preamble?: string; readonly overtime?: OvertimeView } = {},
 ): string {
 	const lines: string[] = [currentTimeLine(now)];
 	if (options.preamble !== undefined) lines.push(options.preamble);
@@ -265,10 +299,18 @@ export function formatFullView(
 		for (const item of phase.items) lines.push(...renderDetailedItem(item, now, waits, "  "));
 	}
 	lines.push(...defectLines(state));
+	lines.push(
+		...overdueLines(
+			phases.flatMap((phase) => phase.items),
+			now,
+			waits,
+			options.overtime,
+		),
+	);
 	return lines.join("\n");
 }
 
-export function formatPhaseView(phase: TodoPhase, now: number, waits: readonly AskWait[] = []): string {
+export function formatPhaseView(phase: TodoPhase, now: number, waits: readonly AskWait[] = [], overtime?: OvertimeView): string {
 	const closedCount = phase.items.filter(isClosed).length;
 	const openCount = phase.items.length - closedCount;
 	const lines: string[] = [
@@ -276,5 +318,6 @@ export function formatPhaseView(phase: TodoPhase, now: number, waits: readonly A
 		`Phase ${JSON.stringify(phase.name)} (${closedCount}/${phase.items.length} done, ${openCount} open):`,
 	];
 	for (const item of phase.items) lines.push(...renderDetailedItem(item, now, waits, "  "));
+	lines.push(...overdueLines(phase.items, now, waits, overtime));
 	return lines.join("\n");
 }

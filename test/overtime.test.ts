@@ -454,17 +454,25 @@ describe("overtime deadline scheduling", () => {
 		}, projectDir("{ not json"));
 	});
 
-	test("delivers idle overtime warnings with nextTurn silent append and running warnings as aside", async () => {
+	test("delivers both idle and running overtime warnings as aside and supersedes earlier warnings using OVERTIME_TYPE", async () => {
 		await withScheduler(async (fixture) => {
 			fixture.idle = true;
 			await fixture.append(estimatedState(1, "idle-budget"));
 			await fixture.clock.advanceTo(epoch + 60_000);
-			expect(fixture.deliveries).toEqual([{ deliverAs: "nextTurn", triggerTurn: false }]);
+			expect(fixture.deliveries).toEqual([{ deliverAs: "aside" }]);
 
 			fixture.idle = false;
 			await fixture.append(estimatedState(1, "busy-budget", fixture.clock.now));
 			await fixture.clock.advanceTo(epoch + 120_000);
-			expect(fixture.deliveries).toEqual([{ deliverAs: "nextTurn", triggerTurn: false }, { deliverAs: "aside" }]);
+			expect(fixture.deliveries).toEqual([{ deliverAs: "aside" }, { deliverAs: "aside" }]);
+
+			const emitted = warnings(fixture.manager);
+			expect(emitted).toHaveLength(2);
+			expect(emitted[0]?.content).toContain(`<system-reminder source="${OVERTIME_TYPE}">`);
+			expect(emitted[1]?.content).toContain(`<system-reminder source="${OVERTIME_TYPE}">`);
+			expect(emitted[1]?.content).toContain(
+				`This reminder supersedes every earlier reminder from ${OVERTIME_TYPE}; only this one applies.`,
+			);
 		});
 	});
 });

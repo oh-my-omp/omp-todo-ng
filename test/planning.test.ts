@@ -366,4 +366,40 @@ describe("planning injection granularity, deduplication and recovery", () => {
 		);
 		expect(branchOnly.activeHandoffs.find((h) => h.pluginId === "omp-todo-ng")?.claim).toContain("2 phases, 3 items");
 	});
+
+	test("surfaces overdue active items once mid-turn and on every prompt until resolved, respecting effects.overtime", async () => {
+		setSystemTime(t0);
+		const { afterTool, emit, prompt, persistPromptMessage, persistAdditionalContext, session } = gate();
+		await runPersisted(session, multi);
+		persistPromptMessage(await prompt());
+
+		setSystemTime(t0 + 31 * 60_000);
+		const midTurn = await afterTool("read");
+		expect(midTurn?.additionalContext).toContain("Overdue active item(s) (1):");
+		expect(midTurn?.additionalContext).toContain('[t2] "Active task"');
+		expect(midTurn?.additionalContext).toContain("Investigate why it overran");
+		persistAdditionalContext(midTurn);
+
+		expect(await afterTool("bash")).toBeUndefined();
+
+		const nextTurn = await prompt();
+		expect(nextTurn?.message.content).toContain("Overdue active item(s) (1):");
+		persistPromptMessage(nextTurn);
+
+		const followingTurn = await prompt();
+		expect(followingTurn?.message.content).toContain("Overdue active item(s) (1):");
+		persistPromptMessage(followingTurn);
+
+		await runPersisted(session, { done_id: "t2" });
+		persistPromptMessage(await prompt());
+		expect(await prompt()).toBeUndefined();
+
+		await emit("turn_start", { type: "turn_start" });
+		const off = gate(projectDir(JSON.stringify({ effects: { overtime: false } })));
+		await runPersisted(off.session, multi);
+		off.persistPromptMessage(await off.prompt());
+		setSystemTime(t0 + 90 * 60_000);
+		expect(await off.afterTool("read")).toBeUndefined();
+		expect(await off.prompt()).toBeUndefined();
+	});
 });

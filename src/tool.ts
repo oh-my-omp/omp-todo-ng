@@ -7,7 +7,7 @@ import { omompTool } from "../omomp-shared/tool-entry.ts";
 import { type BranchFacts, branchFacts } from "./branch.ts";
 import { commitTodoState, liveState, type TodoSession } from "./commit.ts";
 import { commitGuard } from "./commit-guard.ts";
-import { currentTimeLine, formatCompactView, formatFullView, formatOpenView, formatPhaseView } from "./format.ts";
+import { currentTimeLine, formatCompactView, formatFullView, formatOpenView, formatPhaseView, type OvertimeView } from "./format.ts";
 import { type AgentRef, type WorktreeScope, worktreeScope } from "./git.ts";
 import type { Refusal, TransitionGuard } from "./guard.ts";
 import { OPS, type Op, type TodoChange } from "./kernel.ts";
@@ -95,15 +95,21 @@ function result(session: TodoSession, state: TodoNgState, text: string, extra: R
 	return { content: [{ type: "text", text }], details, isError: extra.isError };
 }
 
-function viewText(state: TodoNgState, waits: readonly AskWait[], view: string | undefined, now: number): { text: string; found: boolean } {
-	if (view === undefined || view.toLowerCase() === "all") return { text: formatFullView(state, now, waits), found: true };
-	if (view.toLowerCase() === "current") return { text: formatOpenView(state, now, waits), found: true };
+function viewText(
+	state: TodoNgState,
+	waits: readonly AskWait[],
+	view: string | undefined,
+	now: number,
+	overtime: OvertimeView,
+): { text: string; found: boolean } {
+	if (view === undefined || view.toLowerCase() === "all") return { text: formatFullView(state, now, waits, { overtime }), found: true };
+	if (view.toLowerCase() === "current") return { text: formatOpenView(state, now, waits, overtime), found: true };
 	if (state.kind === "empty") return { text: `${currentTimeLine(now)}\nTodo list is empty.`, found: false };
 	const targetSlug = phaseSlug(view);
 	const phase = state.phases.find(
 		(candidate) => candidate.name.toLowerCase() === view.toLowerCase() || phaseSlug(candidate.name) === targetSlug,
 	);
-	if (phase !== undefined) return { text: formatPhaseView(phase, now, waits), found: true };
+	if (phase !== undefined) return { text: formatPhaseView(phase, now, waits, overtime), found: true };
 	const available = state.phases.map((p) => `${JSON.stringify(p.name)} (${phaseSlug(p.name)})`).join(", ");
 	return { text: `${currentTimeLine(now)}\nPhase ${JSON.stringify(view)} not found. Available: ${available}`, found: false };
 }
@@ -115,8 +121,9 @@ function viewTodo(
 	rawView: string | undefined,
 	now: number,
 	project: ProjectConfigState,
+	overtime: OvertimeView,
 ) {
-	const { text, found } = viewText(state, waits, rawView?.trim(), now);
+	const { text, found } = viewText(state, waits, rawView?.trim(), now, overtime);
 	const notice =
 		project.kind === "invalid" ? `\n${projectConfigProblem(project)}. Todo changes are refused until the file is fixed or removed.` : "";
 	return result(session, state, `${text}${notice}`, found ? { op: "view" } : { isError: true });
@@ -148,14 +155,18 @@ export async function runTodo(session: TodoSession, raw: unknown, env: Partial<T
 	const previous = liveState(session);
 	const now = Date.now();
 	const waits = facts.waits;
+	const overtime: OvertimeView = {
+		enabled: project.kind === "ok" && project.config.effects.overtime,
+		warned: facts.overtimeWarned,
+	};
 	const refuse = (errors: readonly string[], extra: ResultExtra = {}) =>
-		result(session, previous, formatCompactView(previous, now, waits, { errors, readOnly: true }), { ...extra, isError: true });
+		result(session, previous, formatCompactView(previous, now, waits, { errors, readOnly: true, overtime }), { ...extra, isError: true });
 	const parsed = parseTodoParams(raw);
 	if (parsed.kind === "invalid") {
 		return result(session, previous, `${currentTimeLine(now)}\n${parsed.message}`, { isError: true });
 	}
 	if (!hasTodoMutation(parsed.params)) {
-		return viewTodo(session, previous, waits, parsed.params.view, now, project);
+		return viewTodo(session, previous, waits, parsed.params.view, now, project, overtime);
 	}
 	if (project.kind === "invalid") {
 		return refuse([`${projectConfigProblem(project)}. Fix or remove the file: todo changes are refused until it parses.`]);
@@ -181,7 +192,11 @@ export async function runTodo(session: TodoSession, raw: unknown, env: Partial<T
 	return result(
 		session,
 		next,
-		formatCompactView(next, now, waits, { notes: [...plan.notes, ...outcome.notes], highlightExplanations: planned.explained }),
+		formatCompactView(next, now, waits, {
+			notes: [...plan.notes, ...outcome.notes],
+			highlightExplanations: planned.explained,
+			overtime,
+		}),
 		{ op, operations: planned.operations, changes: planned.changes, completedTasks: planned.completedTasks },
 	);
 }
