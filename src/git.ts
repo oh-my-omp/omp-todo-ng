@@ -100,8 +100,18 @@ async function selectScope(draft: Draft, scope: CommitScope, cwd: string): Promi
 	const matched = new Set(draft.paths.filter((path) => named.paths.has(path)));
 	if (matched.size === 0) return { kind: "empty", files: scope.files };
 	for (const path of draft.paths) {
-		if (matched.has(path)) draft.take({ path });
-		else draft.drop({ path });
+		if (!matched.has(path)) {
+			draft.drop({ path });
+			continue;
+		}
+		try {
+			draft.take({ path });
+		} catch (error) {
+			return {
+				kind: "failed",
+				message: `commit.paths names ${path}, which also holds changes this agent did not make (${failureText(error)}): omit commit.paths to commit only this agent's changes, or commit the exact units with the eval commit helper (help://eval/commit) and complete the item again without commit.`,
+			};
+		}
 	}
 	return { kind: "ok", scope };
 }
