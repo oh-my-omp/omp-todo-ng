@@ -190,3 +190,64 @@ describe("cut-off reminder", () => {
 		expect(warnings).toContain("todo-ng project config is invalid");
 	});
 });
+
+describe("overdue directives across host reminders and continuation", () => {
+	afterEach(() => {
+		setSystemTime();
+	});
+
+	test("includes overdue directives in mid-run nudge, goal context, and continuation when enabled, and omits when disabled", async () => {
+		const t0 = Date.parse("2026-11-22T01:00:00.000Z");
+		setSystemTime(t0);
+		const manager = SessionManager.inMemory("/tmp/todo-ng-overdue-reminders");
+		const host = hostSession(manager);
+		const own = Object.setPrototypeOf(
+			{
+				...host,
+				getToolByName: () => undefined,
+				getPlanModeState: () => undefined,
+				getActiveToolNames: () => ["todo"],
+				settings: Settings.isolated(),
+				wakeSources: undefined,
+			},
+			AgentSession.prototype,
+		) as AgentSession;
+		await runPersisted(host, valid);
+
+		setSystemTime(t0 + 10 * 60_000);
+		const goalMessage: AgentMessage = {
+			role: "custom",
+			customType: "goal-mode-context",
+			content: "<goal_context>Active</goal_context>\n<todo_context>\nPersisted todos: stale\n</todo_context>",
+			display: false,
+			attribution: "agent",
+			timestamp: Date.now(),
+		};
+		const stopMessage: AgentMessage = {
+			role: "developer",
+			content: [
+				{
+					type: "text",
+					text: "<system-reminder>\nYou stopped with 1 incomplete todo item(s):\n- P: t\n\nPlease continue working on these tasks or mark them complete if finished.\n(Reminder 1/3)\n</system-reminder>",
+				},
+			],
+			attribution: "agent",
+			timestamp: Date.now(),
+		};
+
+		const enabled = contextMessages([nudge(), goalMessage, stopMessage], own, true);
+		expect(JSON.stringify(enabled?.[0])).toContain("Overdue active item(s) (1):");
+		expect(JSON.stringify(enabled?.[1])).toContain("Overdue active item(s) (1):");
+		expect(JSON.stringify(enabled?.[2])).toContain("Overdue active item(s) (1):");
+
+		const disabled = contextMessages([nudge(), goalMessage, stopMessage], own, false);
+		expect(JSON.stringify(disabled?.[0])).not.toContain("Overdue active item(s)");
+		expect(JSON.stringify(disabled?.[1])).not.toContain("Overdue active item(s)");
+		expect(JSON.stringify(disabled?.[2])).not.toContain("Overdue active item(s)");
+
+		const onContinuation = continuation(own, { enabled: true });
+		expect(onContinuation.kind === "remind" ? onContinuation.text : "").toContain("Overdue active item(s) (1):");
+		const offContinuation = continuation(own, { enabled: false });
+		expect(offContinuation.kind === "remind" ? offContinuation.text : "").not.toContain("Overdue active item(s)");
+	});
+});

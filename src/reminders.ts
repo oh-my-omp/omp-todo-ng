@@ -11,7 +11,7 @@ import { tr } from "../omomp-shared/i18n.ts";
 import { branchFacts, type FactsAtEntry, foldBranchAt } from "./branch.ts";
 import { liveState } from "./commit.ts";
 import { errorText } from "./errors.ts";
-import { currentTimeLine, itemTimeSummary } from "./format.ts";
+import { currentTimeLine, itemTimeSummary, type OvertimeView, overdueLines } from "./format.ts";
 import { node } from "./node.ts";
 import { readProjectConfig } from "./project-config.ts";
 import { type CutOffWait, cutOffWait, quotaDeadline, quotaNoticeLine } from "./quota-wait.ts";
@@ -121,6 +121,7 @@ function reminderText(
 	max: number,
 	now: number,
 	waits: readonly AskWait[],
+	overtime?: OvertimeView,
 ): string {
 	const todoList = byPhase(open)
 		.map(
@@ -133,11 +134,17 @@ function reminderText(
 					.join("\n")}`,
 		)
 		.join("\n");
+	const overdue = overdueLines(
+		state.phases.flatMap((phase) => phase.items),
+		now,
+		waits,
+		overtime,
+	);
 	return (
 		`<system-reminder>\n` +
 		`${currentTimeLine(now)}\n` +
 		`You stopped with ${open.length} incomplete todo item(s):\n${todoList}\n\n` +
-		`${[...goalBlock(state), ...unexplainedLines(state)].join("\n")}\n\n` +
+		`${[...goalBlock(state), ...unexplainedLines(state), ...overdue].join("\n")}\n\n` +
 		`Please continue working on these tasks or mark them complete if finished.\n` +
 		`(Reminder ${attempt}/${max})\n` +
 		`</system-reminder>`
@@ -165,21 +172,31 @@ If you create the list, continue the request in the same turn and avoid re-calli
 	return `<system-reminder>\n${currentTimeLine(now)}\n${body}\n</system-reminder>\n`;
 }
 
-function midRunNudgeText(todo: string, incompleteCount: number, state: ListState, now: number, waits: readonly AskWait[]): string {
+function midRunNudgeText(
+	todo: string,
+	incompleteCount: number,
+	state: ListState,
+	now: number,
+	waits: readonly AskWait[],
+	overtime?: OvertimeView,
+): string {
 	const goal =
 		state.goal.kind === "set"
 			? `Goal objective: ${state.goal.goal.objective}`
 			: `The list has no goal yet: pass \`goal\` on the next \`${todo}\` call.`;
-	const active = state.phases.flatMap((phase) => phase.items).find((item) => item.progress.status === "in_progress");
+	const items = state.phases.flatMap((phase) => phase.items);
+	const active = items.find((item) => item.progress.status === "in_progress");
 	const activeTime = active === undefined ? undefined : itemTimeSummary(active, now, waits, "inline");
 	const activeLine =
 		active === undefined
 			? ""
 			: `\nActive item: [${active.id}] ${JSON.stringify(active.title)}${activeTime === undefined ? "" : ` (${activeTime})`}`;
+	const overdue = overdueLines(items, now, waits, overtime);
+	const overdueSuffix = overdue.length > 0 ? `\n${overdue.join("\n")}` : "";
 	return `<system-reminder>
 ${currentTimeLine(now)}
 ${incompleteCount} todo item${incompleteCount !== 1 ? "s" : ""} still open. If you finished a task since last \`${todo}\` update, mark it done with \`done_id\` now so progress stays visible; otherwise keep working.
-${goal}${activeLine}
+${goal}${activeLine}${overdueSuffix}
 </system-reminder>
 `;
 }
@@ -196,7 +213,13 @@ function sanitizeGoalTodoText(text: string): string {
 	);
 }
 
-function goalTodoContext(session: AgentSession, state: TodoNgState, now: number, waits: readonly AskWait[]): string | undefined {
+function goalTodoContext(
+	session: AgentSession,
+	state: TodoNgState,
+	now: number,
+	waits: readonly AskWait[],
+	overtime?: OvertimeView,
+): string | undefined {
 	const canCallTodoTool = session.getActiveToolNames().includes(TODO_TOOL);
 	if (!canCallTodoTool) return undefined;
 	if (state.kind === "empty") return undefined;
@@ -224,6 +247,13 @@ function goalTodoContext(session: AgentSession, state: TodoNgState, now: number,
 		state.goal.kind === "set"
 			? goalLines(state.goal.goal).map((line) => sanitizeGoalTodoText(line))
 			: [`Goal: none yet — pass \`goal\` on the next \`${todoToolRef(session)}\` call.`];
+	const overdue = overdueLines(
+		phases.flatMap((phase) => phase.items),
+		now,
+		waits,
+		overtime,
+	).map((line) => sanitizeGoalTodoText(line));
+	const overdueSuffix = overdue.length > 0 ? `\n${overdue.join("\n")}` : "";
 
 	return `<todo_context>
 ${currentTimeLine(now)}
@@ -234,7 +264,7 @@ Todo list goal:
 ${goal.join("\n")}
 
 Overall: ${closed}/${total} done, ${open} open.
-${phaseLines.join("\n")}
+${phaseLines.join("\n")}${overdueSuffix}
 </todo_context>
 `;
 }
@@ -310,6 +340,7 @@ function pluginContent(
 	state: TodoNgState,
 	waits: readonly AskWait[],
 	now: number,
+	overtime: OvertimeView,
 ): string | undefined {
 	switch (reminder.kind) {
 		case "eager":
@@ -317,18 +348,18 @@ function pluginContent(
 		case "stop": {
 			if (state.kind === "empty") return undefined;
 			const open = actionableItems(state);
-			return open.length === 0 ? undefined : reminderText(state, open, reminder.attempt, reminder.max, now, waits);
+			return open.length === 0 ? undefined : reminderText(state, open, reminder.attempt, reminder.max, now, waits, overtime);
 		}
 		case "nudge": {
 			if (state.kind === "empty") return undefined;
 			const open = actionableItems(state);
-			return open.length === 0 ? undefined : midRunNudgeText(todoToolRef(session), open.length, state, now, waits);
+			return open.length === 0 ? undefined : midRunNudgeText(todoToolRef(session), open.length, state, now, waits, overtime);
 		}
 		case "goal": {
 			if (message.role !== "custom") return undefined;
 			const text = textOf(message.content);
 			const index = text.indexOf(HOST_GOAL_TODO_CONTEXT, Math.max(0, text.lastIndexOf("</goal_context>")));
-			const block = goalTodoContext(session, state, now, waits);
+			const block = goalTodoContext(session, state, now, waits, overtime);
 			return index < 0 || block === undefined ? undefined : `${text.slice(0, index)}\n${block}`;
 		}
 		default: {
@@ -344,7 +375,11 @@ function withContent(message: AgentMessage, text: string): AgentMessage {
 	return message;
 }
 
-export function contextMessages(messages: AgentMessage[], session: AgentSession | undefined): AgentMessage[] | undefined {
+export function contextMessages(
+	messages: AgentMessage[],
+	session: AgentSession | undefined,
+	overtimeEnabled = true,
+): AgentMessage[] | undefined {
 	if (session === undefined) return undefined;
 	const found: { readonly index: number; readonly message: AgentMessage; readonly reminder: HostReminder }[] = [];
 	for (const [index, message] of messages.entries()) {
@@ -359,7 +394,10 @@ export function contextMessages(messages: AgentMessage[], session: AgentSession 
 	const placed = foldBranchAt(entries, new Set(positions.filter((at) => at >= 0)));
 	let live: FactsAtEntry | undefined;
 	const liveFacts = (): FactsAtEntry => {
-		live ??= { state: liveState(session), waits: branchFacts(manager).waits };
+		if (live === undefined) {
+			const facts = branchFacts(manager);
+			live = { state: liveState(session), waits: facts.waits, overtimeWarned: facts.overtimeWarned };
+		}
 		return live;
 	};
 	let rewritten: AgentMessage[] | undefined;
@@ -368,7 +406,8 @@ export function contextMessages(messages: AgentMessage[], session: AgentSession 
 		const facts = at < 0 ? liveFacts() : placed.get(at);
 		if (facts === undefined) throw new Error(`No branch facts at entry ${at}`);
 		const now = "timestamp" in message && typeof message.timestamp === "number" && message.timestamp > 0 ? message.timestamp : Date.now();
-		const text = pluginContent(reminder, message, session, facts.state, facts.waits, now);
+		const overtime: OvertimeView = { enabled: overtimeEnabled, warned: facts.overtimeWarned };
+		const text = pluginContent(reminder, message, session, facts.state, facts.waits, now, overtime);
 		if (text === undefined) continue;
 		rewritten ??= [...messages];
 		rewritten[index] = withContent(message, text);
@@ -405,6 +444,7 @@ function cutOffAnswer(message: AgentMessage | undefined): AssistantMessage | und
 
 export function continuation(
 	session: Pick<AgentSession, "getPlanModeState" | "settings" | "getActiveToolNames" | "wakeSources" | "sessionManager" | "getTodoPhases">,
+	overtime?: OvertimeView,
 ): Completion {
 	if (session.getPlanModeState()?.enabled === true) return SILENT;
 	if (!cfgTodoEnabled.get(session.settings) || !cfgTodoReminders.get(session.settings)) return SILENT;
@@ -420,7 +460,7 @@ export function continuation(
 	const attempt = branch.remindersSinceUserMessage + 1;
 	return {
 		kind: "remind",
-		text: reminderText(state, open, attempt, max, Date.now(), branch.waits),
+		text: reminderText(state, open, attempt, max, Date.now(), branch.waits, overtime ?? { enabled: true, warned: branch.overtimeWarned }),
 		details: reminderDetails(open, attempt, max),
 	};
 }
@@ -446,7 +486,12 @@ export function registerReminders(pi: ExtensionAPI): void {
 		if (latch.kind !== "open") return DROP;
 		if (!ctx.isIdle() || ctx.hasPendingMessages()) return DROP;
 		if (ctx.hasUI && ctx.ui.getEditorText().trim() !== "") return wait.kind === "quota" ? { kind: "wait", ms: DRAFT_RECHECK_MS } : DROP;
-		const completion = continuation(session);
+		const project = readProjectConfig({ warn: () => {} }, ctx.cwd);
+		const overtime: OvertimeView = {
+			enabled: project.kind === "ok" && project.config.effects.overtime,
+			warned: branchFacts(session.sessionManager).overtimeWarned,
+		};
+		const completion = continuation(session, overtime);
 		return completion.kind === "remind" ? { kind: "remind", completion } : DROP;
 	};
 	const schedule = (plan: CutOffPlan, ms: number): void => {
@@ -574,7 +619,8 @@ export function registerReminders(pi: ExtensionAPI): void {
 
 	pi.on("context", (event, ctx) => {
 		try {
-			const messages = contextMessages(event.messages, ownSession(ctx));
+			const project = readProjectConfig({ warn: () => {} }, ctx.cwd);
+			const messages = contextMessages(event.messages, ownSession(ctx), project.kind === "ok" && project.config.effects.overtime);
 			return messages === undefined ? undefined : { messages };
 		} catch (error) {
 			pi.logger.warn("todo-ng context failed", { error: errorText(error) });

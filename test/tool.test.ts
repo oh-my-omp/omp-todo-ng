@@ -655,4 +655,25 @@ describe("compact mutation output and clock-time conversion", () => {
 		expect(progressOf(harness, "B")).toEqual(FRESH);
 		expect(progressOf(harness, "C")).toEqual(active(t1, 0, t1));
 	});
+
+	test("todo views include overdue directive when effects.overtime is on and omit it when off", async () => {
+		const harness = fixture(timed());
+		const late = epoch + 700_000;
+		const full = resultText(await harness.callAt(late, {}));
+		const current = resultText(await harness.callAt(late, { view: "current" }));
+		const phase = resultText(await harness.callAt(late, { view: "Delivery" }));
+		expect(full).toContain("Overdue active item(s) (1):");
+		expect(current).toContain("Overdue active item(s) (1):");
+		expect(phase).toContain("Overdue active item(s) (1):");
+
+		const off = fixture(timed());
+		const offProject = {
+			kind: "ok" as const,
+			config: { effects: { editGate: true, commit: true, overtime: false, cutOff: true }, tailItems: [] },
+		};
+		const offFull = resultText(await at(late, () => runTodo(off.session, {}, { project: offProject })));
+		const offCurrent = resultText(await at(late, () => runTodo(off.session, { view: "current" }, { project: offProject })));
+		expect(offFull).not.toContain("Overdue active item(s)");
+		expect(offCurrent).not.toContain("Overdue active item(s)");
+	});
 });
