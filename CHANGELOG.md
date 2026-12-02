@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-02
+
 ### Fixed
 
 - On omp 19.4.0, a completion whose `commit.paths` names a file that also holds changes from another agent or from before this session's first edit is refused with a message naming the file and those changes, with the two ways out: omit `commit.paths` to commit only this agent's changes, or commit the exact units with the eval `commit` helper and complete without `commit`. It no longer fails with the host's bare `take() without units would add lines that are not yours` error and its advice to call `show(...)`, which `todo` cannot do ([#135](https://github.com/oh-my-omp/omp-todo-ng/issues/135)).
