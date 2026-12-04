@@ -7,14 +7,13 @@ import type {
 	HtmlFormValue,
 } from "@oh-my-pi/pi-coding-agent";
 import { type Accessor, computed, type JSXNode, type Signal, signal } from "@oh-my-pi/pi-tui";
-import { replaceTabs } from "@oh-my-pi/pi-tui/text/width";
-import { sanitizeText } from "@oh-my-pi/pi-utils";
 import { tr } from "../omomp-shared/i18n.ts";
 import { type HostListSession, liveState } from "./commit.ts";
 import { saveTodoEdit, type TodoEditResult } from "./edit.ts";
 import { errorText } from "./errors.ts";
 import { describeTodoHud, type HudHandlers } from "./native.ts";
 import { node } from "./node.ts";
+import { forDisplay } from "./render.ts";
 import { sessionOf } from "./session.ts";
 import { type TodoGoal, type TodoNgSnapshot, toSnapshot } from "./state.ts";
 
@@ -121,7 +120,7 @@ export function itemIds(snapshot: TodoNgSnapshot): readonly string[] {
 }
 
 function oneLine(text: string): string {
-	return replaceTabs(sanitizeText(text)).replace(/\s+/g, " ").trim();
+	return forDisplay(text).replace(/\s+/g, " ").trim();
 }
 
 function uniqueLabel(label: string, taken: ReadonlySet<string>): string {
