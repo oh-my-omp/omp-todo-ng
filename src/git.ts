@@ -30,7 +30,7 @@ type DraftOutcome =
 	| { readonly kind: "no-repository" }
 	| { readonly kind: "jujutsu"; readonly root: string }
 	| { readonly kind: "failed"; readonly message: string }
-	| { readonly kind: "drafted"; readonly draft: Draft; readonly journal: ChangeJournal | null };
+	| { readonly kind: "drafted"; readonly draft: Draft };
 
 function repositoryAt(cwd: string): VcsGitRepo | null {
 	try {
@@ -57,7 +57,7 @@ async function draftOf(cwd: string, artifactsDir: string | null, agent: AgentRef
 	if (await colocatedWithJujutsu(root)) return { kind: "jujutsu", root };
 	const journal = artifactsDir === null ? null : ChangeJournal.at(artifactsDir);
 	try {
-		return { kind: "drafted", draft: await createDraft({ cwd, journal, caller: agent.id }), journal };
+		return { kind: "drafted", draft: await createDraft({ cwd, journal, caller: agent.id }) };
 	} catch (error) {
 		return { kind: "failed", message: `Cannot read the working tree of ${cwd}: ${failureText(error)}` };
 	}
@@ -139,7 +139,7 @@ export async function commitCompletion(
 	const drafted = await draftOf(cwd, artifactsDir, agent);
 	if (drafted.kind === "no-repository") return { kind: "inert", because: "no-repository" };
 	if (drafted.kind === "jujutsu" || drafted.kind === "failed") return drafted;
-	const { draft, journal } = drafted;
+	const { draft } = drafted;
 	const root = draft.root;
 	if (draft.paths.length === 0) return { kind: "inert", because: "clean" };
 	if (scope.kind === "all") {
@@ -160,10 +160,7 @@ export async function commitCompletion(
 		};
 	}
 	try {
-		const outcome = await commitSelection(draft, commitMessage(message, models), {
-			journal,
-			agent: { agent: agent.id, parent: agent.parentId },
-		});
+		const outcome = await commitSelection(draft, commitMessage(message, models), {});
 		return { kind: "committed", root, commit: { sha: outcome.sha, message, scope: selected.scope } };
 	} catch (error) {
 		return { kind: "failed", message: `git commit failed in ${root}: ${failureText(error)}` };
