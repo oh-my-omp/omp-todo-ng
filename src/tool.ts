@@ -1,7 +1,7 @@
 import type { AgentToolResult } from "@oh-my-pi/pi-agent-core";
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { MAIN_AGENT_ID } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
-import type { TodoPhase as HostTodoPhase, TodoCompletionTransition } from "@oh-my-pi/pi-coding-agent/tools/details/todo";
+import type { TodoCompletionTransition, TodoToolDetails } from "@oh-my-pi/pi-coding-agent/tools/details/todo";
 import { logger } from "@oh-my-pi/pi-utils";
 import { omompTool } from "../omomp-shared/tool-entry.ts";
 import { type BranchFacts, branchFacts } from "./branch.ts";
@@ -23,13 +23,10 @@ export const DESCRIPTION =
 export const RESULT_OPS = [...OPS, "batch", "view"] as const;
 export { parametersSchema };
 
-export type TodoNgDetails = {
+export type TodoNgDetails = Omit<TodoToolDetails, "op"> & {
 	op?: (typeof RESULT_OPS)[number];
 	operations?: Op[];
 	changes?: TodoChange[];
-	phases: HostTodoPhase[];
-	storage: "session" | "memory";
-	completedTasks?: TodoCompletionTransition[];
 	[TODO_NG_RESULT_MARK]: true;
 	more: TodoNgSnapshot;
 };

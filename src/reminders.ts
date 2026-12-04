@@ -1,10 +1,11 @@
 import { z } from "@oh-my-pi/omptype/zod";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import type { AssistantMessage } from "@oh-my-pi/pi-ai";
-import type { AgentSession, ExtensionAPI, ExtensionContext, MessageRenderer, SessionEntry } from "@oh-my-pi/pi-coding-agent";
+import type { AgentSession, ExtensionAPI, ExtensionContext, SessionEntry } from "@oh-my-pi/pi-coding-agent";
 import { EAGER_TODO_PRELUDE_MESSAGE_TYPE } from "@oh-my-pi/pi-coding-agent/session/todo-tracker";
 import { isSilentAbort, isUserInterruptAbort } from "@oh-my-pi/pi-coding-agent/session/transcript/messages";
 import { cfgTodoEnabled, cfgTodoReminders, cfgTodoRemindersMax } from "@oh-my-pi/pi-coding-agent/tools/settings";
+import type { JSXNode } from "@oh-my-pi/pi-tui";
 import { escapeXmlText } from "@oh-my-pi/pi-utils";
 import { deferDuringCompaction, isCompacting } from "../omomp-shared/compact-handoff.ts";
 import { tr } from "../omomp-shared/i18n.ts";
@@ -12,9 +13,9 @@ import { branchFacts, type FactsAtEntry, foldBranchAt } from "./branch.ts";
 import { liveState } from "./commit.ts";
 import { errorText } from "./errors.ts";
 import { currentTimeLine, itemTimeSummary, type OvertimeView, overdueLines } from "./format.ts";
-import { node } from "./node.ts";
 import { readProjectConfig } from "./project-config.ts";
 import { type CutOffWait, cutOffWait, quotaDeadline, quotaNoticeLine } from "./quota-wait.ts";
+import { type ReminderText, type RenderedMessage, reminderChecklist } from "./reminder-checklist.ts";
 import { sessionOf } from "./session.ts";
 import {
 	type AskWait,
@@ -33,7 +34,7 @@ const TODO_TOOL = "todo";
 const CUT_OFF_GRACE_MS = 10_000;
 const MAX_TIMER_SEGMENT_MS = 60 * 60_000;
 const DRAFT_RECHECK_MS = 10_000;
-const QUOTA_NOTICE_WIDGET_KEY = "todo-ng.quota-reminder";
+const QUOTA_STATUS_KEY = "todo-ng.quota-reminder";
 const CANCEL_SHORTCUT = "ctrl+n";
 const CANCEL_SHORTCUT_LABEL = "Ctrl+N";
 const CANCEL_COMMAND = "todo-ng-cancel";
@@ -47,7 +48,7 @@ type ListState = Extract<TodoNgState, { kind: "list" }>;
 type OpenItem = { readonly phase: string; readonly item: TodoItem };
 
 const reminderDetailsSchema = z.object({
-	items: z.array(z.object({ phase: z.string(), title: z.string() })),
+	items: z.array(z.object({ phase: z.string(), title: z.string(), status: z.enum(["pending", "in_progress"]).optional() })),
 	attempt: z.number(),
 	max: z.number(),
 });
@@ -152,7 +153,22 @@ function reminderText(
 }
 
 function reminderDetails(open: readonly OpenItem[], attempt: number, max: number): ReminderDetails {
-	return { items: open.map(({ phase, item }) => ({ phase, title: item.title })), attempt, max };
+	return { items: open.map(({ phase, item }) => ({ phase, title: item.title, status: openStatus(item.progress.status) })), attempt, max };
+}
+
+function openStatus(status: TodoItem["progress"]["status"]): "pending" | "in_progress" {
+	switch (status) {
+		case "pending":
+		case "in_progress":
+			return status;
+		case "completed":
+		case "abandoned":
+			throw new Error(`A closed todo item cannot be reminded: ${status}`);
+		default: {
+			const unreachable: never = status;
+			throw new Error(`Unexpected todo status: ${String(unreachable)}`);
+		}
+	}
 }
 
 function eagerTodoText(todo: string, forced: boolean, now: number): string {
@@ -415,19 +431,24 @@ export function contextMessages(
 	return rewritten;
 }
 
-function reminderHeader({ items, attempt, max }: ReminderDetails): string {
+function reminderNotice({ items, attempt, max }: ReminderDetails): ReminderText {
 	const count = items.length;
-	return tr(
-		`${count} incomplete ${count === 1 ? "todo" : "todos"} - reminder ${attempt}/${max}`,
-		`${count} 个待办未完成 - 提醒 ${attempt}/${max}`,
-	);
+	const note = tr(`reminder ${attempt}/${max}`, `提醒 ${attempt}/${max}`);
+	return {
+		note,
+		header: tr(`${count} incomplete ${count === 1 ? "todo" : "todos"} - ${note}`, `${count} 个待办未完成 - ${note}`),
+	};
 }
 
-export const renderReminder: MessageRenderer = (message) => {
+export function renderReminder(message: RenderedMessage): JSXNode | undefined {
 	const parsed = reminderDetailsSchema.safeParse(message.details);
 	if (!parsed.success) return undefined;
-	return node("card", { role: "todo-ng.reminder", tone: "warning", head: [{ t: reminderHeader(parsed.data), s: "strong" }] });
-};
+	const rows = parsed.data.items.map((item) => ({
+		text: item.title,
+		status: item.status === "in_progress" ? ("active" as const) : ("pending" as const),
+	}));
+	return reminderChecklist(rows, reminderNotice(parsed.data));
+}
 
 function cutOffAnswer(message: AgentMessage | undefined): AssistantMessage | undefined {
 	if (message?.role !== "assistant") return undefined;
@@ -475,7 +496,7 @@ export function registerReminders(pi: ExtensionAPI): void {
 		const { ctx, timer, wait } = cutOff;
 		cutOff = undefined;
 		ctx.clearTimer(timer);
-		if (wait.kind === "quota" && ctx.hasUI) ctx.ui.setWidget(QUOTA_NOTICE_WIDGET_KEY, undefined);
+		if (wait.kind === "quota" && ctx.hasUI) ctx.ui.setStatus(QUOTA_STATUS_KEY, undefined);
 	};
 	const nextStep = ({ ctx, session, wait }: CutOffPlan): CutOffStep => {
 		if (ownSession(ctx) !== session) return DROP;
@@ -546,11 +567,7 @@ export function registerReminders(pi: ExtensionAPI): void {
 				schedule(plan, CUT_OFF_GRACE_MS);
 				return;
 			case "quota":
-				if (ctx.hasUI) {
-					ctx.ui.setWidget(QUOTA_NOTICE_WIDGET_KEY, [quotaNoticeLine(wait, CANCEL_SHORTCUT_LABEL, CANCEL_COMMAND)], {
-						placement: "aboveEditor",
-					});
-				}
+				if (ctx.hasUI) ctx.ui.setStatus(QUOTA_STATUS_KEY, quotaNoticeLine(wait, CANCEL_SHORTCUT_LABEL, CANCEL_COMMAND));
 				schedule(plan, Math.min(quotaDeadline(wait) - Date.now(), MAX_TIMER_SEGMENT_MS));
 				return;
 			default: {

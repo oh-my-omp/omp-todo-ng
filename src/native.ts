@@ -1,11 +1,11 @@
 import type { AgentToolResult } from "@oh-my-pi/pi-agent-core";
 import type { ToolRenderResultOptions } from "@oh-my-pi/pi-coding-agent";
 import { isClosedTodo } from "@oh-my-pi/pi-coding-agent/tools/details/todo";
-import type { JSXNode } from "@oh-my-pi/pi-tui";
+import { type JSXNode, nativeRendering } from "@oh-my-pi/pi-tui";
 import { tr } from "../omomp-shared/i18n.ts";
 import { node } from "./node.ts";
-import { previewTodoArgs } from "./protocol.ts";
-import { callPreviewLines, compactTodoLabel, detailsSchema, type ReadTodoDetails, resultView } from "./render.ts";
+import { previewTodoArgs, type TodoCallPreview } from "./protocol.ts";
+import { callPreviewLines, compactTodoLabel, detailsSchema, forDisplay, type ReadTodoDetails, resultView } from "./render.ts";
 import { commitRecordText, type SnapshotItem, type TodoNgSnapshot, type TodoStatus } from "./state.ts";
 
 export function uiTimeEstimate(item: Pick<SnapshotItem, "estimate">): string {
@@ -32,38 +32,43 @@ function checklistStatus(status: TodoStatus): "pending" | "active" | "done" | "d
 }
 
 function explanationNote(item: SnapshotItem): string {
-	return `${tr("Explanation", "说明")}: ${item.explanation ?? tr("[explanation missing]", "[缺少说明]")}`;
+	return `${tr("Explanation", "说明")}: ${item.explanation === null ? tr("[explanation missing]", "[缺少说明]") : forDisplay(item.explanation)}`;
 }
 
 function fullNote(item: SnapshotItem): string {
-	return `${explanationNote(item)}${item.commit === null ? "" : `\n${tr("Commit", "提交")}: ${commitRecordText(item.commit)}`}`;
+	return `${explanationNote(item)}${item.commit === null ? "" : `\n${tr("Commit", "提交")}: ${forDisplay(commitRecordText(item.commit))}`}`;
 }
 
 function snapshotPhases(snapshot: TodoNgSnapshot) {
 	return snapshot.phases.map((phase) => ({
 		id: phase.name,
-		title: phase.name,
+		title: forDisplay(phase.name),
 		collapsed: false,
 		items: phase.items.map((item) => ({
 			id: item.id,
-			text: item.title,
+			text: forDisplay(item.title),
 			status: checklistStatus(item.status),
 			note: `${uiTimeEstimate(item)}\n${fullNote(item)}`,
 		})),
 	}));
 }
 
-function goalKv(goal: TodoNgSnapshot["goal"]): JSXNode {
+function goalKv(goal: TodoNgSnapshot["goal"], fields: "objective" | "all" = "all"): JSXNode {
 	const missing = tr("[goal missing]", "[缺少目标]");
+	const value = (text: string | undefined): string => (text === undefined ? missing : forDisplay(text));
+	const objective = { k: tr("Objective", "目标"), v: value(goal?.objective) };
 	return node(
 		"kv",
 		{
 			role: "todo-ng.goal",
-			items: [
-				{ k: tr("Objective", "目标"), v: goal?.objective ?? missing },
-				{ k: tr("Measure", "衡量方式"), v: goal?.measure ?? missing },
-				{ k: tr("Done when", "完成条件"), v: goal?.doneWhen ?? missing },
-			],
+			items:
+				fields === "objective"
+					? [objective]
+					: [
+							objective,
+							{ k: tr("Measure", "衡量方式"), v: value(goal?.measure) },
+							{ k: tr("Done when", "完成条件"), v: value(goal?.doneWhen) },
+						],
 		},
 		"goal",
 	);
@@ -83,7 +88,7 @@ export function describeSnapshot(snapshot: TodoNgSnapshot, editable = false, sel
 	if (editable) {
 		for (const phase of snapshot.phases) {
 			for (const item of phase.items) {
-				const label = `${tr("Edit explanation", "编辑说明")}: ${item.title}`;
+				const label = `${tr("Edit explanation", "编辑说明")}: ${forDisplay(item.title)}`;
 				body.push(
 					node(
 						"row",
@@ -126,10 +131,10 @@ export function describeTodoHud(snapshot: TodoNgSnapshot, expanded = false, hand
 					closed++;
 					break;
 				case "in_progress":
-					active ??= item.title;
+					active ??= forDisplay(item.title);
 					break;
 				case "pending":
-					pending ??= item.title;
+					pending ??= forDisplay(item.title);
 					break;
 				default: {
 					const unreachable: never = item.status;
@@ -160,6 +165,7 @@ export function describeTodoHud(snapshot: TodoNgSnapshot, expanded = false, hand
 						node(
 							"card",
 							{
+								role: "todo-ng.disclosure",
 								aria: tr("Todo NG disclosure", "Todo NG 展开项"),
 								head: `${label} ${closed}/${total}`,
 								variant: "bare",
@@ -209,28 +215,107 @@ export function describeTodoHud(snapshot: TodoNgSnapshot, expanded = false, hand
 	);
 }
 
-export function renderTodoCall(args: unknown): JSXNode {
-	return node("col", {
-		role: "todo-ng.preview",
-		gap: "sm",
-		children: callPreviewLines(previewTodoArgs(args)).map((text, index) => node("text", { text, wrap: "word" }, `line-${index}`)),
-	});
+type RenderOptions = Pick<ToolRenderResultOptions, "expanded" | "isPartial">;
+
+type HeadStatus = "running" | "succeeded" | "failed";
+
+function statusGlyph(status: HeadStatus): JSXNode {
+	switch (status) {
+		case "running":
+			return node("spinner", {}, "status");
+		case "succeeded":
+			return node("icon", { name: "status.success", tone: "success" }, "status");
+		case "failed":
+			return node("icon", { name: "status.error", tone: "error" }, "status");
+		default: {
+			const unreachable: never = status;
+			throw new Error(`Unexpected head status: ${String(unreachable)}`);
+		}
+	}
 }
 
-export function renderTodoResult(result: AgentToolResult<unknown>, options: Pick<ToolRenderResultOptions, "expanded">): JSXNode {
+function callSummary(call: TodoCallPreview): string {
+	const parts: string[] = [];
+	if (call.goal?.title !== undefined) parts.push(forDisplay(call.goal.title));
+	if (call.add.length > 0) parts.push(`add ${call.add.length}`);
+	if (call.start_id !== undefined) parts.push(`start ${forDisplay(call.start_id)}`);
+	if (call.explain.length > 0) parts.push(`explain ${call.explain.length}`);
+	if (call.estimate.length > 0) parts.push(`estimate ${call.estimate.length}`);
+	if (call.done_id !== undefined) parts.push(`done ${forDisplay(call.done_id)}`);
+	if (call.drop_ids.length > 0) parts.push(`drop ${call.drop_ids.length}`);
+	if (parts.length === 0 && call.complete) parts.push(`view ${forDisplay(call.view ?? "all")}`);
+	return parts.join(" · ");
+}
+
+function headRow(status: HeadStatus, summary: readonly string[]): JSXNode {
+	const text = summary.filter((part) => part.length > 0).join(" · ");
+	return node(
+		"row",
+		{
+			role: "todo-ng.head",
+			gap: "sm",
+			align: "center",
+			children: [
+				statusGlyph(status),
+				node("text", { spans: [{ t: tr("Todo", "待办"), s: "accent" }], wrap: "none" }, "label"),
+				text.length === 0 ? undefined : node("text", { text, tone: "muted", wrap: "none", truncate: "end", shrink: 1 }, "summary"),
+			],
+		},
+		"head",
+	);
+}
+
+function progressText(details: ReadTodoDetails): string {
+	const items = details.more.phases.flatMap((phase) => phase.items);
+	if (items.length === 0) return "";
+	return `${items.filter(isClosedTodo).length}/${items.length}`;
+}
+
+function carriesMoreThanHost(snapshot: TodoNgSnapshot): boolean {
+	if (snapshot.goal !== null) return true;
+	return snapshot.phases.some((phase) =>
+		phase.items.some((item) => item.explanation !== null || item.estimate.kind === "estimated" || item.commit !== null),
+	);
+}
+
+function card(head: JSXNode, body: readonly JSXNode[]): JSXNode {
+	return node("col", { role: "todo-ng.card", gap: "sm", children: [head, ...body] });
+}
+
+export function renderTodoCall(args: unknown): JSXNode | undefined {
+	const call = previewTodoArgs(args);
+	const preview = node(
+		"col",
+		{
+			role: "todo-ng.preview",
+			gap: "sm",
+			children: callPreviewLines(call).map((text, index) => node("text", { text, wrap: "word" }, `line-${index}`)),
+		},
+		"preview",
+	);
+	if (nativeRendering()) return preview;
+	return card(headRow("running", [callSummary(call)]), [preview]);
+}
+
+function errorText(result: AgentToolResult<unknown>): string {
+	const text = result.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
+	if (text.length > 0) return forDisplay(text);
+	return result.isError ? tr("Todo operation failed", "待办操作失败") : tr("Invalid todo-ng result details", "Todo NG 结果详情无效");
+}
+
+export function renderTodoResult(result: AgentToolResult<unknown>, options: RenderOptions, args?: unknown): JSXNode | undefined {
 	const parsed = detailsSchema.safeParse(result.details);
+	const native = nativeRendering();
 	if (result.isError || !parsed.success) {
-		const text = result.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
-		return node("text", {
-			role: "todo-ng.error",
-			tone: "error",
-			text:
-				text ||
-				(result.isError ? tr("Todo operation failed", "待办操作失败") : tr("Invalid todo-ng result details", "Todo NG 结果详情无效")),
-			wrap: "word",
-		});
+		if (native) return undefined;
+		return card(headRow("failed", [callSummary(previewTodoArgs(args ?? {}))]), [
+			node("text", { role: "todo-ng.error", tone: "error", text: errorText(result), wrap: "word" }, "error"),
+		]);
 	}
-	return node("col", { role: "todo-ng.panel", gap: "sm", children: resultPanel(parsed.data, options.expanded) });
+	const expanded = options.expanded && !options.isPartial;
+	const panel = node("col", { role: "todo-ng.panel", gap: "sm", children: resultPanel(parsed.data, expanded) }, "panel");
+	if (native) return carriesMoreThanHost(parsed.data.more) ? panel : undefined;
+	return card(headRow("succeeded", [progressText(parsed.data), callSummary(previewTodoArgs(args ?? {}))]), [panel]);
 }
 
 function resultPanel(details: ReadTodoDetails, expanded: boolean): JSXNode[] {
@@ -244,7 +329,7 @@ function resultPanel(details: ReadTodoDetails, expanded: boolean): JSXNode[] {
 		if (view.phases.length > 0) {
 			const deltaPhases = view.phases.map((phase, p) => ({
 				id: `p${p}`,
-				title: phase.name,
+				title: forDisplay(phase.name),
 				collapsed: false,
 				items: phase.items.map((item, t) => ({
 					id: `p${p}.${t}`,
@@ -257,19 +342,10 @@ function resultPanel(details: ReadTodoDetails, expanded: boolean): JSXNode[] {
 		}
 		return children;
 	}
-	const goal = expanded
-		? goalKv(more.goal)
-		: node(
-				"text",
-				{
-					text: `${tr("Objective", "目标")}: ${more.goal?.objective ?? tr("[goal missing]", "[缺少目标]")}`,
-					wrap: "word",
-				},
-				"goal",
-			);
+	const goal = goalKv(more.goal, expanded ? "all" : "objective");
 	const fullPhases = phases.map((phase, p) => ({
 		id: `p${p}`,
-		title: phase.name,
+		title: forDisplay(phase.name),
 		collapsed: !expanded && phase.items.every(isClosedTodo),
 		items: phase.items.map((item, t) => ({
 			id: `p${p}.${t}`,
