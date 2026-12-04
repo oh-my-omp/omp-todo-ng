@@ -409,7 +409,11 @@ export function hostPhases(state: TodoNgState): HostTodoPhase[] {
 	if (state.kind === "empty") return [];
 	return state.phases.map((phase) => ({
 		name: phase.name,
-		tasks: phase.items.map((item) => ({ content: item.title, status: item.progress.status })),
+		tasks: phase.items.map((item) => {
+			const explanation = explanationValue(item.explanation);
+			const task = { content: item.title, status: item.progress.status };
+			return explanation === null ? task : { ...task, notes: [explanation] };
+		}),
 	}));
 }
 

@@ -120,7 +120,7 @@ function resultFor(more: TodoNgSnapshot): ResultInput {
 }
 
 function resultBody(result: ResultInput, expanded = false): UiNode {
-	return only(resolveChildren(renderTodoResult(result, { expanded }))());
+	return only(nodesIn(renderTodoResult(result, { expanded, isPartial: false })).filter((node) => node.props().role === "todo-ng.panel"));
 }
 
 function rows(value: unknown) {
@@ -325,8 +325,7 @@ describe("native result card", () => {
 		);
 
 		expect(body.props().role).toBe("todo-ng.panel");
-		expect(ofKind(body, "kv")).toHaveLength(0);
-		expect(texts(body)).toContain("Objective: Ship");
+		expect(goalItems(body)).toEqual([{ k: "Objective", v: "Ship" }]);
 		expect(checklist(body).phases.map((phase) => phase.collapsed)).toEqual([true, false]);
 		expect(rows(body).map((item) => item.note)).toEqual([undefined, undefined]);
 		expect(rows(body)[1]?.text).toBe("Waiting task · 12m");
