@@ -276,9 +276,9 @@ describe("native todo HUD", () => {
 			},
 			false,
 		);
-		const headings = ofKind(hud, "row").flatMap((node) => {
-			const props = node.props();
-			return props.role === "todo-ng.toggle" && typeof props.title === "string" ? [props.title] : [];
+		const headings = ofKind(hud, "card").flatMap((node) => {
+			const head = node.props().head;
+			return typeof head === "string" ? [head] : [];
 		});
 
 		expect(headings).toContain(label);

@@ -84,12 +84,11 @@ type Fixture = {
 };
 
 function phasesOf(notes: TodoNotes): HostTodoPhase[] {
-	const phases: HostTodoPhase[] = [];
+	const phases: { name: string; tasks: { content: string; status: ItemNote["progress"]["status"] }[] }[] = [];
 	for (const item of notes.items) {
 		const phase = phases.find((candidate) => candidate.name === item.phase) ?? { name: item.phase, tasks: [] };
 		if (!phases.includes(phase)) phases.push(phase);
-		const task = { content: item.title, status: item.progress.status };
-		phase.tasks.push(item.explanation === null ? task : { ...task, notes: [item.explanation] });
+		phase.tasks.push({ content: item.title, status: item.progress.status });
 	}
 	return phases;
 }
@@ -284,31 +283,6 @@ describe("atomic structured todo execution", () => {
 		expect(itemOf(harness.snapshot(), "Old approach").status).toBe("abandoned");
 	});
 
-	test("the host todo phases carry each explanation as the item's note and leave unexplained items without notes", async () => {
-		const harness = fixture(withItem(populated(), "t2", { explanation: null }));
-		const result = await harness.call({ explain: [{ id: "t3", note: "Verify through runtime" }] });
-		expect(result.isError).not.toBe(true);
-		const expected: HostTodoPhase[] = [
-			{
-				name: "Delivery",
-				tasks: [
-					{ content: "Implement", status: "in_progress", notes: ["Consume complete commands"] },
-					{ content: "Review", status: "pending" },
-				],
-			},
-			{
-				name: "Verification",
-				tasks: [
-					{ content: "Runtime", status: "pending", notes: ["Verify through runtime"] },
-					{ content: "Already checked", status: "completed", notes: ["Retain earlier evidence"] },
-					{ content: "Old approach", status: "abandoned", notes: ["Keep historical scope"] },
-				],
-			},
-		];
-		expect(harness.session.getTodoPhases()).toStrictEqual(expected);
-		expect(result.details?.phases).toStrictEqual(expected);
-	});
-
 	test("completion promotes the earliest pending task", async () => {
 		const harness = fixture(populated());
 		const result = await harness.call({ done_id: "t1" });
@@ -400,8 +374,8 @@ describe("host list authority", () => {
 			{
 				name: "Tasks",
 				tasks: [
-					{ content: "First", status: "completed", notes: ["Open the list"] },
-					{ content: "Second", status: "in_progress", notes: ["Now active"] },
+					{ content: "First", status: "completed" },
+					{ content: "Second", status: "in_progress" },
 				],
 			},
 		]);

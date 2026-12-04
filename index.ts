@@ -30,7 +30,7 @@ const TOOL_FIELDS = {
 	loadMode: "essential" as const,
 	concurrency: "exclusive" as const,
 	mergeCallAndResult: true,
-	renderCall: (args: unknown, options: ToolRenderResultOptions): JSXNode | undefined => renderTodoCall(args, options),
+	renderCall: (args: unknown): JSXNode | undefined => renderTodoCall(args),
 	renderResult: (
 		result: AgentToolResult<TodoNgDetails>,
 		options: ToolRenderResultOptions,

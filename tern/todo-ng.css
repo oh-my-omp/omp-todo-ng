@@ -1,13 +1,20 @@
-:has(> [data-role="todo-ng.hud"]):not(:has(> :not([data-role="todo-ng.hud"]))) {
-	display: contents;
+:has(> [data-role="omp.hud.activity"]:empty):not(:has(> :not([data-role="omp.hud.activity"]))) {
+	--todo-ng-dock-gap: clamp(0px, calc(4px - var(--sp-side, 0px) * 1000), 4px);
+	padding: 0;
+	background: none;
+	box-shadow: none;
+	margin-top: calc(0px - var(--todo-ng-dock-gap));
 }
-:has(> [data-role="omp.hud.activity"] > [data-role="omp.hud.todo"] > [data-role="todo-ng.toggle"]):not(:has(> :not([data-role="omp.hud.activity"]))) {
+[data-role="omp.hud.activity"]:has(> [data-role="omp.hud.todo"] > [data-role="todo-ng.disclosure"]) {
+	pointer-events: none;
+}
+:has(> [data-role="omp.hud.activity"] > [data-role="omp.hud.todo"] > [data-role="todo-ng.disclosure"]):not(:has(> :not([data-role="omp.hud.activity"]))) {
 	--todo-ng-dock-gap: clamp(0px, calc(4px - var(--sp-side, 0px) * 1000), 4px);
 	padding: 0;
 	background: none;
 	box-shadow: none;
 }
-:has(> [data-role="omp.hud.activity"] > [data-role="omp.hud.todo"] > [data-role="todo-ng.toggle"]):not(
+:has(> [data-role="omp.hud.activity"] > [data-role="omp.hud.todo"] > [data-role="todo-ng.disclosure"]):not(
 		:has(> :not([data-role="omp.hud.activity"]))
 	):has(+ [data-role="omp.hud.activity"]) {
 	position: relative;
@@ -15,7 +22,7 @@
 	overflow: visible;
 	margin-top: calc(0px - var(--todo-ng-dock-gap));
 }
-:has(> [data-role="omp.hud.activity"] > [data-role="omp.hud.todo"] > [data-role="todo-ng.toggle"]):not(
+:has(> [data-role="omp.hud.activity"] > [data-role="omp.hud.todo"] > [data-role="todo-ng.disclosure"]):not(
 		:has(> :not([data-role="omp.hud.activity"]))
 	):has(+ [data-role="omp.hud.activity"])
 	> [data-role="omp.hud.activity"] {
@@ -23,21 +30,20 @@
 	top: calc(100% + var(--todo-ng-dock-gap));
 	left: 0;
 	right: 0;
-	pointer-events: none;
 }
-:has(> * > [data-role="omp.hud.activity"] > [data-role="omp.hud.todo"] > [data-role="todo-ng.toggle"]) {
+:has(> * > [data-role="omp.hud.activity"] > [data-role="omp.hud.todo"] > [data-role="todo-ng.disclosure"]) {
 	--todo-ng-pill-reserve: 120px;
 }
-:has(> * > [data-role="omp.hud.activity"] > [data-role="omp.hud.todo"] > [data-role="todo-ng.toggle"]) > [data-role="omp.hud.activity"] > [data-role="omp.hud.todo"] {
+:has(> * > [data-role="omp.hud.activity"] > [data-role="omp.hud.todo"] > [data-role="todo-ng.disclosure"]) > [data-role="omp.hud.activity"] > [data-role="omp.hud.todo"] {
 	visibility: hidden;
 	pointer-events: none;
 }
-:has(> * > [data-role="omp.hud.activity"] > [data-role="omp.hud.todo"] > [data-role="todo-ng.toggle"]) > [data-role="omp.hud.activity"] > [data-role="omp.hud.status"] {
+:has(> * > [data-role="omp.hud.activity"] > [data-role="omp.hud.todo"] > [data-role="todo-ng.disclosure"]) > [data-role="omp.hud.activity"] > [data-role="omp.hud.status"] {
 	min-width: 0;
 	margin-right: calc(42px + 12px + var(--todo-ng-pill-reserve));
 	overflow: hidden;
 }
-:has(> * > [data-role="omp.hud.activity"] > [data-role="omp.hud.todo"] > [data-role="todo-ng.toggle"])
+:has(> * > [data-role="omp.hud.activity"] > [data-role="omp.hud.todo"] > [data-role="todo-ng.disclosure"])
 	> [data-role="omp.hud.activity"]
 	> [data-role="omp.hud.status"]
 	> [data-role="omp.working"] {
@@ -45,7 +51,7 @@
 	max-width: 100%;
 	overflow: hidden;
 }
-:has(> * > [data-role="omp.hud.activity"] > [data-role="omp.hud.todo"] > [data-role="todo-ng.toggle"])
+:has(> * > [data-role="omp.hud.activity"] > [data-role="omp.hud.todo"] > [data-role="todo-ng.disclosure"])
 	> [data-role="omp.hud.activity"]
 	> [data-role="omp.hud.status"]
 	[data-role="omp.working.label"] {
@@ -54,28 +60,69 @@
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
-[data-role="omp.hud.todo"]:has(> [data-role="todo-ng.toggle"]) {
+[data-role="omp.hud.todo"]:has(> [data-role="todo-ng.disclosure"]) {
 	position: relative;
 	min-width: 0;
-	max-width: var(--todo-ng-pill-reserve, min(320px, 50%));
+	max-width: var(--todo-ng-pill-reserve, 120px);
 }
-[data-role="todo-ng.toggle"] {
+[data-role="omp.hud.todo"] > [data-role="todo-ng.disclosure"] {
 	position: relative;
-	min-width: 0;
-	border-radius: 999px;
+	overflow: visible;
+	width: auto !important;
+	padding: 0;
+	border: none;
+	border-radius: 0;
+	background: none;
+	box-shadow: none;
+}
+[data-role="omp.hud.activity"] > [data-role="omp.hud.todo"] > [data-role="todo-ng.disclosure"] > [role="button"] {
+	position: absolute;
+	inset: 0;
+	z-index: 0;
+	min-height: 0;
+	margin: 0;
+	border: none;
+	padding: 0;
+	border-radius: max(
+		4px,
+		min(max(7px, calc(999px - var(--sp-side, 0px) * 1000)), calc(999px - var(--cn-gut, 0px) * 1000))
+	);
+	background: none;
+	outline-offset: -2px;
 	pointer-events: auto;
+	cursor: pointer;
 }
-[data-role="todo-ng.toggle"]:hover {
+[data-role="omp.hud.activity"] > [data-role="omp.hud.todo"] > [data-role="todo-ng.disclosure"] > [role="button"] > * {
+	opacity: 0;
+}
+[data-role="omp.hud.activity"] > [data-role="omp.hud.todo"] > [data-role="todo-ng.disclosure"] > [role="button"]:hover {
 	background: var(--l1);
 }
-[data-role="todo-ng.toggle"]:active {
-	background: var(--l2);
+[data-role="omp.hud.activity"] > [data-role="omp.hud.todo"] > [data-role="todo-ng.disclosure"] > div:not([role]) {
+	display: flex !important;
+	max-height: none !important;
+	min-width: 0;
+	margin: 0;
+	padding: 0;
+	gap: 0;
 }
 [data-role="todo-ng.visual"] {
+	position: relative;
+	z-index: 1;
 	min-width: 0;
+	visibility: hidden;
 	pointer-events: none;
 }
-:has(> [data-role="omp.hud"] > [data-role="omp.hud.pill"]) [data-role="omp.hud.todo"]:has(> [data-role="todo-ng.toggle"]) {
+[data-role="todo-ng.visual"] > button > * {
+	visibility: visible;
+}
+[data-role="todo-ng.disclosure"]:hover [data-role="todo-ng.visual"] > button {
+	color: var(--t1);
+}
+[data-role="todo-ng.visual"] > :not(button) {
+	display: none;
+}
+:has(> [data-role="omp.hud"] > [data-role="omp.hud.pill"]) [data-role="omp.hud.todo"]:has(> [data-role="todo-ng.disclosure"]) {
 	--todo-ng-hud-clear: var(--sf-hud-clear, 34px);
 }
 [data-role="todo-ng.popover"] {

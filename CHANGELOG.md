@@ -4,10 +4,10 @@
 
 ### Changed
 
-- The todo plan's explanations reach omp's own todo HUD as item notes, so the terminal and `/todo` show them. In Tern the `todo` card is omp's native full card; when the plan has a goal, explanations, estimates or commits, its body carries them in a native checklist and kv. In the terminal the card starts with a head row (status, `Todo`, call summary) and folds by expand state ([#143](https://github.com/oh-my-omp/omp-todo-ng/issues/143)).
+- In Tern the `todo` card is omp's native full card; when the plan has a goal, explanations, estimates or commits, its body carries them in a native checklist and kv. In the terminal the card starts with a head row (status, `Todo`, call summary) and folds by expand state ([#143](https://github.com/oh-my-omp/omp-todo-ng/issues/143)).
 - Todo reminders and overtime warnings render as `checklist mode="reminder"`, the form omp uses for its own todo reminder: the reminder lists the open items, the overtime warning the overdue item with its estimate, time spent and overdue time, in the omomp language, instead of a header-only card and the raw `<system-reminder>` text ([#143](https://github.com/oh-my-omp/omp-todo-ng/issues/143)).
 - The quota-429 wait shows its send time in the status bar under one key written only by the wait and cleared when it ends or is cancelled, instead of a line above the editor ([#143](https://github.com/oh-my-omp/omp-todo-ng/issues/143)).
-- `/todo-ng` opens omp's native picker (your `tui.select.*` keys apply); each open yields one choice, then the goal or explanation form. The "requires an interactive UI" message follows the omomp language. `tern/todo-ng.css` selects only `todo-ng.*` and host `data-role` values, no `sf-*` classes or aria text, and drops the unused goal-editor and explanation-editor selectors ([#143](https://github.com/oh-my-omp/omp-todo-ng/issues/143)).
+- The "requires an interactive UI" message follows the omomp language. `tern/todo-ng.css` selects only `todo-ng.*` and host `data-role` values, no `sf-*` classes or aria text, through the HUD disclosure's new `todo-ng.disclosure` role, and drops the unused goal-editor and explanation-editor selectors; the HUD pill, its popover and the `/todo-ng` panel look and work as before ([#143](https://github.com/oh-my-omp/omp-todo-ng/issues/143)).
 
 ## [0.4.3] - 2026-12-02
 

@@ -155,21 +155,18 @@ const failed: ToolResult<TodoNgDetails> = { ...result, content: [{ type: "text",
 afterEach(() => setNativeRenderingForTest(false));
 
 describe("terminal todo card", () => {
-	test("a streaming call draws the head row with a spinner, the label and the goal first, and folds the preview until expanded", () => {
-		const collapsed = presenter.call?.(initArgs, streaming);
-		expect(firstTermPart(collapsed).props().role).toBe("todo-ng.card");
-		expect(headOf(collapsed)).toEqual({
+	test("a streaming call draws the head row with a spinner, the label and the goal first, then the call preview", () => {
+		const view = presenter.call?.(initArgs, streaming);
+		expect(firstTermPart(view).props().role).toBe("todo-ng.card");
+		expect(headOf(view)).toEqual({
 			status: { kind: "spinner", name: undefined, tone: undefined },
 			label: expect.objectContaining({ spans: [{ t: "Todo", s: "accent" }] }),
 			summary: expect.objectContaining({ text: "Stop the double render · add 2", tone: "muted" }),
 		});
-		expect(withRole(collapsed, "todo-ng.preview")).toHaveLength(0);
-
-		const expanded = presenter.call?.(initArgs, { ...streaming, expanded: true });
-		const previews = withRole(expanded, "todo-ng.preview");
+		const previews = withRole(view, "todo-ng.preview");
 		expect(previews).toHaveLength(1);
 		expect(ofKind(previews, "text").map((node) => node.props().text)).toContain(PREVIEW_MARKER);
-		expect(withRole(expanded, "todo-ng.panel")).toHaveLength(0);
+		expect(withRole(view, "todo-ng.panel")).toHaveLength(0);
 	});
 
 	test("once a result exists the head row comes first, with a success glyph and progress, then our panel", () => {
@@ -204,11 +201,13 @@ describe("terminal todo card", () => {
 });
 
 describe("Tern todo card", () => {
-	test("a streaming call keeps the host's native call view", () => {
+	test("a streaming call keeps the host's head and fills the body with the call preview, without a head row of ours", () => {
 		setNativeRenderingForTest(true);
 		const view = presenter.call?.(initArgs, streaming);
 		expect(view).toEqual(expect.objectContaining({ head: hostTodo.call?.(initArgs, streaming)?.head }));
-		expect(withRole(view, "todo-ng.preview")).toHaveLength(0);
+		const previews = withRole(view, "todo-ng.preview");
+		expect(previews).toHaveLength(1);
+		expect(ofKind(previews, "text").map((node) => node.props().text)).toContain(PREVIEW_MARKER);
 		expect(withRole(view, "todo-ng.head")).toHaveLength(0);
 	});
 

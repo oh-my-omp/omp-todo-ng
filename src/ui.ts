@@ -1,19 +1,11 @@
-import type {
-	AgentSession,
-	ExtensionAPI,
-	ExtensionContext,
-	ExtensionUISelectOption,
-	HtmlFormData,
-	HtmlFormValue,
-} from "@oh-my-pi/pi-coding-agent";
+import type { AgentSession, ExtensionAPI, ExtensionContext, HtmlFormData, HtmlFormValue } from "@oh-my-pi/pi-coding-agent";
 import { type Accessor, computed, type JSXNode, type Signal, signal } from "@oh-my-pi/pi-tui";
 import { tr } from "../omomp-shared/i18n.ts";
 import { type HostListSession, liveState } from "./commit.ts";
 import { saveTodoEdit, type TodoEditResult } from "./edit.ts";
 import { errorText } from "./errors.ts";
-import { describeTodoHud, type HudHandlers } from "./native.ts";
+import { describeSnapshot, describeTodoHud, explainAction, type HudHandlers } from "./native.ts";
 import { node } from "./node.ts";
-import { forDisplay } from "./render.ts";
 import { sessionOf } from "./session.ts";
 import { type TodoGoal, type TodoNgSnapshot, toSnapshot } from "./state.ts";
 
@@ -21,6 +13,9 @@ const HUD_WIDGET_KEY = "todo-ng.hud";
 const UI_UNAVAILABLE_TYPE = "todo-ng.ui-unavailable";
 const GOAL_FIELDS = ["objective", "measure", "doneWhen"] as const;
 const EXPLANATION_FIELD = "explanation";
+const PANEL_GOAL_ACT = "todo-ng.goal";
+const PANEL_CLOSE_ACT = "close";
+const EXPLAIN_PREFIX = explainAction("");
 
 type GoalField = (typeof GOAL_FIELDS)[number];
 
@@ -106,63 +101,122 @@ export function applyExplainForm(session: HostListSession, id: string, data: Htm
 
 export type PanelChoice = { readonly kind: "close" } | { readonly kind: "goal" } | { readonly kind: "explain"; readonly id: string };
 
-type PanelEntry = { readonly option: ExtensionUISelectOption; readonly choice: Exclude<PanelChoice, { readonly kind: "close" }> };
+export type PanelCommand = "next" | "previous" | "activate" | "cancel";
 
-export type PanelPicker = {
-	readonly title: string;
-	readonly options: readonly ExtensionUISelectOption[];
-	readonly initialIndex: number;
-	choiceOf(label: string | undefined): PanelChoice;
-};
+export function panelKeyCommand(id: string): PanelCommand | undefined {
+	switch (id) {
+		case "tab":
+		case "down":
+			return "next";
+		case "shift+tab":
+		case "up":
+			return "previous";
+		case "enter":
+			return "activate";
+		case "escape":
+			return "cancel";
+		default:
+			return undefined;
+	}
+}
 
 export function itemIds(snapshot: TodoNgSnapshot): readonly string[] {
 	return snapshot.phases.flatMap((phase) => phase.items.map((item) => item.id));
 }
 
-function oneLine(text: string): string {
-	return forDisplay(text).replace(/\s+/g, " ").trim();
+export function panelSize(snapshot: TodoNgSnapshot): number {
+	return itemIds(snapshot).length + 2;
 }
 
-function uniqueLabel(label: string, taken: ReadonlySet<string>): string {
-	if (!taken.has(label)) return label;
-	let index = 2;
-	while (taken.has(`${label} (${index})`)) index += 1;
-	return `${label} (${index})`;
+function normalizeSelection(size: number, selected: number): number {
+	if (size <= 0) return 0;
+	return Math.min(Math.max(selected, 0), size - 1);
 }
 
-function panelEntries(snapshot: TodoNgSnapshot): PanelEntry[] {
-	const goal = snapshot.goal?.objective;
-	const entries: PanelEntry[] = [
-		{
-			option: {
-				label: tr("Edit goal", "编辑目标"),
-				description: goal === undefined ? tr("[goal missing]", "[缺少目标]") : oneLine(goal),
-			},
-			choice: { kind: "goal" },
-		},
-	];
-	const taken = new Set(entries.map((entry) => entry.option.label));
-	for (const phase of snapshot.phases) {
-		for (const item of phase.items) {
-			const label = uniqueLabel(`${tr("Edit explanation", "编辑说明")}: ${oneLine(item.title)}`, taken);
-			taken.add(label);
-			const explanation = item.explanation === null ? tr("[explanation missing]", "[缺少说明]") : oneLine(item.explanation);
-			entries.push({ option: { label, description: `${oneLine(phase.name)} · ${explanation}` }, choice: { kind: "explain", id: item.id } });
-		}
-	}
-	return entries;
+export function stepSelection(size: number, selected: number, step: -1 | 1): number {
+	if (size <= 0) return 0;
+	return (normalizeSelection(size, selected) + step + size) % size;
 }
 
-export function panelPicker(snapshot: TodoNgSnapshot, last: PanelChoice): PanelPicker {
-	const entries = panelEntries(snapshot);
-	const start = last.kind === "explain" ? entries.findIndex((entry) => entry.choice.kind === "explain" && entry.choice.id === last.id) : 0;
-	return {
-		title: tr("Todo NG", "Todo NG"),
-		options: entries.map((entry) => entry.option),
-		initialIndex: Math.max(start, 0),
-		choiceOf: (label) => entries.find((entry) => entry.option.label === label)?.choice ?? { kind: "close" },
+export function selectionChoice(snapshot: TodoNgSnapshot, selected: number): PanelChoice {
+	const index = normalizeSelection(panelSize(snapshot), selected);
+	if (index === 0) return { kind: "goal" };
+	const id = itemIds(snapshot)[index - 1];
+	return id === undefined ? { kind: "close" } : { kind: "explain", id };
+}
+
+export function panelView(session: HostListSession, start: number, done: (choice: PanelChoice) => void): JSXNode {
+	const selected: Signal<number> = signal(start);
+	const snapshot = (): TodoNgSnapshot => toSnapshot(liveState(session));
+	const current = (): number => normalizeSelection(panelSize(snapshot()), selected());
+
+	const move = (step: -1 | 1): void => {
+		selected.set(stepSelection(panelSize(snapshot()), selected.peek(), step));
 	};
+	const accent = (chosen: () => boolean) => () => (chosen() ? "accent" : undefined);
+
+	return node("card", {
+		role: "todo-ng.panel",
+		head: tr("Todo NG", "Todo NG"),
+		onKey: (key) => {
+			const command = panelKeyCommand(key.id);
+			switch (command) {
+				case undefined:
+					return false;
+				case "next":
+					move(1);
+					return true;
+				case "previous":
+					move(-1);
+					return true;
+				case "activate":
+					done(selectionChoice(snapshot(), selected.peek()));
+					return true;
+				case "cancel":
+					done({ kind: "close" });
+					return true;
+				default: {
+					const unreachable: never = command;
+					throw new Error(`Unexpected panel command: ${String(unreachable)}`);
+				}
+			}
+		},
+		onAction: (act) => {
+			if (act === PANEL_GOAL_ACT) {
+				done({ kind: "goal" });
+				return;
+			}
+			if (act === PANEL_CLOSE_ACT) {
+				done({ kind: "close" });
+				return;
+			}
+			if (!act.startsWith(EXPLAIN_PREFIX)) return;
+			const id = act.slice(EXPLAIN_PREFIX.length);
+			if (itemIds(snapshot()).includes(id)) done({ kind: "explain", id });
+		},
+		children: [
+			node("row", {
+				role: "omp.btn",
+				actions: { click: PANEL_GOAL_ACT },
+				tone: accent(() => current() === 0),
+				children: node("text", { text: tr("Edit goal", "编辑目标") }),
+			}),
+			() => describeSnapshot(snapshot(), true, itemIds(snapshot())[current() - 1]),
+			node("text", {
+				text: tr("Tab / arrows select · Enter edit · Escape close", "Tab / 方向键选择 · Enter 编辑 · Escape 关闭"),
+				wrap: "word",
+			}),
+			node("row", {
+				role: "omp.btn",
+				actions: { click: PANEL_CLOSE_ACT },
+				tone: accent(() => current() === panelSize(snapshot()) - 1),
+				children: node("text", { text: tr("Close", "关闭") }),
+			}),
+		],
+	});
 }
+
+const NO_HUD_HANDLERS: HudHandlers = { onToggle: () => {}, onOpen: () => {} };
 
 export function uiUnavailableNode(): JSXNode {
 	return node("text", {
@@ -173,11 +227,9 @@ export function uiUnavailableNode(): JSXNode {
 	});
 }
 
-const NO_HUD_HANDLERS: HudHandlers = { onToggle: () => {}, onOpen: () => {} };
-
 export function hudNode(snapshot: TodoNgSnapshot | undefined, expanded: boolean, handlers: HudHandlers = NO_HUD_HANDLERS): JSXNode {
 	const hud = snapshot === undefined ? null : describeTodoHud(snapshot, expanded, handlers);
-	return hud ?? node("row", { role: "todo-ng.hud", aria: tr("Todo NG progress", "Todo NG 进度"), hidden: true });
+	return hud ?? node("row", { role: "omp.hud.activity", aria: tr("Todo NG progress", "Todo NG 进度"), hidden: true });
 }
 
 export type HudController = {
@@ -290,29 +342,30 @@ export function registerUi(pi: ExtensionAPI): void {
 	};
 
 	const runPanel = async (ctx: ExtensionContext, session: AgentSession, controller: AbortController): Promise<void> => {
-		let last: PanelChoice = { kind: "goal" };
+		let start = 0;
 		for (;;) {
-			const picker = panelPicker(toSnapshot(liveState(session)), last);
-			const label = await ctx.ui.select(picker.title, [...picker.options], {
-				initialIndex: picker.initialIndex,
+			const choice = await ctx.ui.custom<PanelChoice>((_ui, _theme, _keys, done) => panelView(session, start, done), {
+				overlay: true,
 				signal: controller.signal,
 			});
-			const choice = picker.choiceOf(label);
 			switch (choice.kind) {
 				case "close":
 					return;
 				case "goal":
+					start = 0;
 					await editGoal(ctx, session, controller.signal);
 					break;
-				case "explain":
+				case "explain": {
+					const index = itemIds(toSnapshot(liveState(session))).indexOf(choice.id);
+					start = index < 0 ? 0 : index + 1;
 					await editExplanation(ctx, session, controller.signal, choice.id);
 					break;
+				}
 				default: {
 					const unreachable: never = choice;
 					throw new Error(`Unexpected panel choice: ${String(unreachable)}`);
 				}
 			}
-			last = choice;
 			hud?.refresh();
 			if (controller.signal.aborted) return;
 			if (sessionOf(ctx.agent.id) !== session) return;

@@ -74,18 +74,41 @@ function goalKv(goal: TodoNgSnapshot["goal"], fields: "objective" | "all" = "all
 	);
 }
 
-export function describeSnapshot(snapshot: TodoNgSnapshot): JSXNode[] {
+export function explainAction(id: string): string {
+	return `todo-ng.explain:${id}`;
+}
+
+export function describeSnapshot(snapshot: TodoNgSnapshot, editable = false, selectedId?: string): JSXNode[] {
 	const body: JSXNode[] = [
 		goalKv(snapshot.goal),
 		node("checklist", { role: "todo-ng.list", mode: "full", phases: snapshotPhases(snapshot) }, "list"),
 	];
 	if (snapshot.phases.every((phase) => phase.items.length === 0))
 		body.push(node("text", { text: tr("Todo list is empty.", "待办列表为空。") }));
+	if (editable) {
+		for (const phase of snapshot.phases) {
+			for (const item of phase.items) {
+				const label = `${tr("Edit explanation", "编辑说明")}: ${forDisplay(item.title)}`;
+				body.push(
+					node(
+						"row",
+						{
+							role: "omp.btn",
+							actions: { click: explainAction(item.id) },
+							title: label,
+							tone: selectedId === item.id ? "accent" : undefined,
+							children: node("text", { text: label }),
+						},
+						explainAction(item.id),
+					),
+				);
+			}
+		}
+	}
 	return body;
 }
 
 export const HUD_OPEN_ACTION = "todo-ng.open";
-export const HUD_TOGGLE_ACTION = "todo-ng.toggle";
 
 export type HudHandlers = {
 	readonly onToggle: (collapsed: boolean) => void;
@@ -131,7 +154,6 @@ export function describeTodoHud(snapshot: TodoNgSnapshot, expanded = false, hand
 			gap: "sm",
 			onAction: (act) => {
 				if (act === HUD_OPEN_ACTION) handlers.onOpen();
-				if (act === HUD_TOGGLE_ACTION) handlers.onToggle(expanded);
 			},
 			children: node(
 				"col",
@@ -141,12 +163,15 @@ export function describeTodoHud(snapshot: TodoNgSnapshot, expanded = false, hand
 					gap: "none",
 					children: [
 						node(
-							"row",
+							"card",
 							{
-								role: "todo-ng.toggle",
+								role: "todo-ng.disclosure",
 								aria: tr("Todo NG disclosure", "Todo NG 展开项"),
-								title: `${label} ${closed}/${total}`,
-								actions: { click: HUD_TOGGLE_ACTION },
+								head: `${label} ${closed}/${total}`,
+								variant: "bare",
+								collapsible: true,
+								collapsed: !expanded,
+								onToggle: (collapsed) => handlers.onToggle(collapsed),
 								children: node("checklist", { role: "todo-ng.visual", mode: "hud", phases: snapshotPhases(snapshot) }, "visual"),
 							},
 							"control",
@@ -257,18 +282,19 @@ function card(head: JSXNode, body: readonly JSXNode[]): JSXNode {
 	return node("col", { role: "todo-ng.card", gap: "sm", children: [head, ...body] });
 }
 
-export function renderTodoCall(args: unknown, options: RenderOptions): JSXNode | undefined {
-	if (nativeRendering()) return undefined;
+export function renderTodoCall(args: unknown): JSXNode | undefined {
 	const call = previewTodoArgs(args);
-	const head = headRow("running", [callSummary(call)]);
-	if (!options.expanded) return card(head, []);
-	return card(head, [
-		node("col", {
+	const preview = node(
+		"col",
+		{
 			role: "todo-ng.preview",
 			gap: "sm",
 			children: callPreviewLines(call).map((text, index) => node("text", { text, wrap: "word" }, `line-${index}`)),
-		}),
-	]);
+		},
+		"preview",
+	);
+	if (nativeRendering()) return preview;
+	return card(headRow("running", [callSummary(call)]), [preview]);
 }
 
 function errorText(result: AgentToolResult<unknown>): string {

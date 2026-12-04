@@ -227,20 +227,12 @@ describe("saveTodoEdit", () => {
 		return { manager, session, state };
 	}
 
-	test("an explanation edit changes only that item's note in the host list and persists the notes", () => {
+	test("an explanation edit leaves the host list unchanged and persists the notes", () => {
 		const { manager, session, state } = seeded();
 		const hostBefore = session.getTodoPhases();
 		const result = saveTodoEdit(session, { kind: "explain", id: "t2", explanation: "Inspect every saved field" });
 		expect(result.kind).toBe("saved");
-		const ids = state.kind === "list" ? state.phases.flatMap((phase) => phase.items.map((item) => item.id)) : [];
-		const index = ids.indexOf("t2");
-		const expected = hostBefore.map((phase) => ({ ...phase, tasks: [...phase.tasks] }));
-		let seen = 0;
-		for (const phase of expected) {
-			phase.tasks = phase.tasks.map((task) => (seen++ === index ? { ...task, notes: ["Inspect every saved field"] } : task));
-		}
-		expect(index).toBeGreaterThanOrEqual(0);
-		expect(session.getTodoPhases()).toEqual(expected);
+		expect(session.getTodoPhases()).toEqual(hostBefore);
 		const edited = foldBranch(manager.getBranch()).state;
 		const seededItem = state.kind === "list" ? state.phases.flatMap((phase) => phase.items).find((item) => item.id === "t2") : undefined;
 		if (seededItem === undefined) throw new Error("Expected the seeded item");
