@@ -42,11 +42,11 @@ function fullNote(item: SnapshotItem): string {
 function snapshotPhases(snapshot: TodoNgSnapshot) {
 	return snapshot.phases.map((phase) => ({
 		id: phase.name,
-		title: phase.name,
+		title: forDisplay(phase.name),
 		collapsed: false,
 		items: phase.items.map((item) => ({
 			id: item.id,
-			text: item.title,
+			text: forDisplay(item.title),
 			status: checklistStatus(item.status),
 			note: `${uiTimeEstimate(item)}\n${fullNote(item)}`,
 		})),
@@ -131,10 +131,10 @@ export function describeTodoHud(snapshot: TodoNgSnapshot, expanded = false, hand
 					closed++;
 					break;
 				case "in_progress":
-					active ??= item.title;
+					active ??= forDisplay(item.title);
 					break;
 				case "pending":
-					pending ??= item.title;
+					pending ??= forDisplay(item.title);
 					break;
 				default: {
 					const unreachable: never = item.status;

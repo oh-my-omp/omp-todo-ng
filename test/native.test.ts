@@ -283,6 +283,41 @@ describe("native todo HUD", () => {
 
 		expect(headings).toContain(label);
 	});
+
+	test("titles and phase names with a tab and control characters reach the pill, the checklist and the popover sanitized", () => {
+		const hasControl = (text: string): boolean =>
+			[...text].some((char) => {
+				const code = char.codePointAt(0) ?? 0;
+				return (code < 0x20 && code !== 0x0a) || code === 0x7f;
+			});
+		const hud = describeTodoHud(
+			{
+				goal: null,
+				phases: [
+					{
+						name: "Ph\tase\u0007",
+						items: [
+							{
+								id: "t1",
+								title: "Draft\tscene\u001b[31m\u0007",
+								status: "in_progress",
+								explanation: null,
+								estimate: { kind: "missing" },
+								commit: null,
+							},
+						],
+					},
+				],
+			},
+			true,
+		);
+		const heads = ofKind(hud, "card").map((node) => node.props().head);
+		const phases = ofKind(hud, "checklist").flatMap((node) => node.props().phases);
+		const shown = [...heads, ...phases.map((phase) => phase.title), ...phases.flatMap((phase) => phase.items.map((item) => item.text))];
+		expect(heads).toEqual([`Draft${" ".repeat(3)}scene 0/1`]);
+		expect(phases.map((phase) => phase.title)).toEqual([`Ph${" ".repeat(3)}ase`, `Ph${" ".repeat(3)}ase`]);
+		expect(shown.filter((text) => typeof text === "string" && hasControl(text))).toEqual([]);
+	});
 });
 
 describe("native result card", () => {

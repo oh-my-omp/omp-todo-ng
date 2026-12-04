@@ -53,7 +53,10 @@ export function renderOvertime(message: RenderedMessage): JSXNode | undefined {
 				),
 			},
 		],
-		tr(`Todo overtime since ${overdueAt}`, `待办 ${overdueAt} 起超时`),
+		{
+			note: tr(`overtime since ${overdueAt}`, `${overdueAt} 起超时`),
+			header: tr(`Todo overtime since ${overdueAt}`, `待办 ${overdueAt} 起超时`),
+		},
 	);
 }
 

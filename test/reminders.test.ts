@@ -14,9 +14,11 @@ import {
 import { createNoOpUIContext } from "@oh-my-pi/pi-coding-agent/extensibility/utils";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import { printRows } from "@oh-my-pi/pi-coding-agent/ui/print-rows";
+import { termOf } from "@oh-my-pi/pi-coding-agent/ui/styles/messages/fill";
 import { resolveChildren, type UiNode } from "@oh-my-pi/pi-tui";
 import { enterCompactionBarrier, releaseCompactionBarrier } from "../omomp-shared/compact-handoff.ts";
-import { contextMessages, continuation, registerReminders } from "../src/reminders.ts";
+import { contextMessages, continuation, registerReminders, renderReminder } from "../src/reminders.ts";
 import { runTodo } from "../src/tool.ts";
 import { hostSession, runPersisted } from "./host.ts";
 
@@ -225,12 +227,75 @@ describe("cut-off reminder", () => {
 		expect(nodesIn(rendered).map((child) => child.kind)).toEqual(["checklist"]);
 		const props = list.props();
 		expect(props.mode).toBe("reminder");
-		expect(props.role).toBe("todo-ng.reminder");
-		expect(props.note).toBe("1 incomplete todo - reminder 1/3");
+		expect(props.role).toBe("omp.notice.todo");
+		expect(props.note).toBe("reminder 1/3");
 		expect(props.phases.flatMap((phase) => phase.items).map((item) => ({ text: item.text, status: item.status }))).toEqual([
 			{ text: "t", status: "active" },
 		]);
 		expect(JSON.stringify(props)).not.toContain("system-reminder");
+	});
+
+	test("in a terminal the cut-off reminder paints the host's todo-reminder warning box", () => {
+		const reminder = renderReminder({
+			role: "custom",
+			customType: "mouriya.omp.todo-more.reminder",
+			content: "unused",
+			display: true,
+			timestamp: Date.now(),
+			details: {
+				items: [
+					{ phase: "Delivery", title: "Plan the replacement", status: "in_progress" },
+					{ phase: "Delivery", title: "Ship the card", status: "pending" },
+				],
+				attempt: 2,
+				max: 3,
+			},
+		});
+		const list = checklistOf(reminder);
+		expect(list.props().role).toBe("omp.notice.todo");
+		expect(termOf<{ box: { icon: string; header: string }; severity: string; leadingSpace: boolean }>(list)).toMatchObject({
+			box: { icon: "status.warning", header: "2 incomplete todos - reminder 2/3" },
+			severity: "warning",
+			leadingSpace: true,
+		});
+		const rows = printRows(() => reminder, 80);
+		const plain = rows.map((row) => Bun.stripANSI(row));
+		expect(plain[0]).toBe("");
+		expect(plain.slice(1).every((row) => Bun.stringWidth(row) === 80)).toBe(true);
+		expect(rows.slice(1).every((row) => row.includes("\x1b[7m"))).toBe(true);
+		const text = plain.map((row) => row.trimEnd());
+		expect(text.some((row) => row.endsWith("2 incomplete todos - reminder 2/3"))).toBe(true);
+		expect(text.filter((row) => /^ {3}\S Plan the replacement$|^ {3}\S Ship the card$/.test(row))).toHaveLength(2);
+	});
+
+	test("the reminder note carries only the attempt, in the omomp language", () => {
+		const render = () =>
+			checklistOf(
+				renderReminder({
+					role: "custom",
+					customType: "mouriya.omp.todo-more.reminder",
+					content: "unused",
+					display: true,
+					timestamp: Date.now(),
+					details: {
+						items: [
+							{ phase: "Delivery", title: "a", status: "pending" },
+							{ phase: "Delivery", title: "b", status: "pending" },
+						],
+						attempt: 1,
+						max: 3,
+					},
+				}),
+			);
+		expect(render().props().note).toBe("reminder 1/3");
+		process.env.OMOMP_LANG = "zh";
+		try {
+			const list = render();
+			expect(list.props().note).toBe("提醒 1/3");
+			expect(termOf<{ box: { header: string } }>(list).box?.header).toBe("2 个待办未完成 - 提醒 1/3");
+		} finally {
+			process.env.OMOMP_LANG = "en";
+		}
 	});
 
 	test("a reminder saved before item statuses were recorded still renders its items as pending", async () => {

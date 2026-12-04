@@ -1,5 +1,6 @@
 import type { MessageRenderer } from "@oh-my-pi/pi-coding-agent";
 import type { JSXNode } from "@oh-my-pi/pi-tui";
+import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
 import { node } from "./node.ts";
 import { forDisplay } from "./render.ts";
 
@@ -11,9 +12,19 @@ export type ReminderRow = {
 	readonly note?: string;
 };
 
-export function reminderChecklist(rows: readonly ReminderRow[], note: string): JSXNode {
+export type ReminderText = {
+	readonly note: string;
+	readonly header: string;
+};
+
+export function reminderChecklist(rows: readonly ReminderRow[], { note, header }: ReminderText): JSXNode {
+	const theme = currentTheme();
+	const unchecked = theme.symbols.symbol("checkbox.unchecked");
+	const list = rows
+		.flatMap((row) => [`  ${unchecked} ${forDisplay(row.text)}`, ...(row.note === undefined ? [] : [`    ${forDisplay(row.note)}`])])
+		.join("\n");
 	return node("checklist", {
-		role: "todo-ng.reminder",
+		role: "omp.notice.todo",
 		mode: "reminder",
 		note,
 		phases: [
@@ -29,5 +40,10 @@ export function reminderChecklist(rows: readonly ReminderRow[], note: string): J
 				})),
 			},
 		],
+		term: {
+			box: { icon: "status.warning", header, body: [theme.style("em", list)] },
+			severity: "warning",
+			leadingSpace: true,
+		},
 	});
 }

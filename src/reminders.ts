@@ -15,7 +15,7 @@ import { errorText } from "./errors.ts";
 import { currentTimeLine, itemTimeSummary, type OvertimeView, overdueLines } from "./format.ts";
 import { readProjectConfig } from "./project-config.ts";
 import { type CutOffWait, cutOffWait, quotaDeadline, quotaNoticeLine } from "./quota-wait.ts";
-import { type RenderedMessage, reminderChecklist } from "./reminder-checklist.ts";
+import { type ReminderText, type RenderedMessage, reminderChecklist } from "./reminder-checklist.ts";
 import { sessionOf } from "./session.ts";
 import {
 	type AskWait,
@@ -431,12 +431,13 @@ export function contextMessages(
 	return rewritten;
 }
 
-function reminderHeader({ items, attempt, max }: ReminderDetails): string {
+function reminderNotice({ items, attempt, max }: ReminderDetails): ReminderText {
 	const count = items.length;
-	return tr(
-		`${count} incomplete ${count === 1 ? "todo" : "todos"} - reminder ${attempt}/${max}`,
-		`${count} 个待办未完成 - 提醒 ${attempt}/${max}`,
-	);
+	const note = tr(`reminder ${attempt}/${max}`, `提醒 ${attempt}/${max}`);
+	return {
+		note,
+		header: tr(`${count} incomplete ${count === 1 ? "todo" : "todos"} - ${note}`, `${count} 个待办未完成 - ${note}`),
+	};
 }
 
 export function renderReminder(message: RenderedMessage): JSXNode | undefined {
@@ -446,7 +447,7 @@ export function renderReminder(message: RenderedMessage): JSXNode | undefined {
 		text: item.title,
 		status: item.status === "in_progress" ? ("active" as const) : ("pending" as const),
 	}));
-	return reminderChecklist(rows, reminderHeader(parsed.data));
+	return reminderChecklist(rows, reminderNotice(parsed.data));
 }
 
 function cutOffAnswer(message: AgentMessage | undefined): AssistantMessage | undefined {
