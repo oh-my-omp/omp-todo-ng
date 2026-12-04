@@ -12,12 +12,8 @@ import {
 	hudController,
 	hudNode,
 	itemIds,
-	type PanelChoice,
-	panelKeyCommand,
-	panelSize,
-	panelView,
-	selectionChoice,
-	stepSelection,
+	panelPicker,
+	uiUnavailableNode,
 } from "../src/ui.ts";
 import { appendTodoChange, fillBranch, fixture, messageEntry } from "./ui-fixture.ts";
 
@@ -54,6 +50,17 @@ function nodeOf(jsx: JSXNode): UiNode {
 	return jsx;
 }
 
+function nodesOf(jsx: JSXNode): UiNode[] {
+	if (isUiNode(jsx)) return [jsx, ...jsx.children().flatMap(nodesOf)];
+	if (Array.isArray(jsx)) return jsx.flatMap(nodesOf);
+	if (typeof jsx === "function") return nodesOf(jsx());
+	return [];
+}
+
+function byRole(jsx: JSXNode, role: string): UiNode[] {
+	return nodesOf(jsx).filter((node) => propsOf(node).role === role);
+}
+
 function itemOf(id: string): SnapshotItem {
 	return { id, title: `Task ${id}`, explanation: null, status: "pending", estimate: { kind: "missing" }, commit: null };
 }
@@ -72,10 +79,36 @@ function makeHud(name: string, grow = true): HudController {
 }
 
 describe("HUD", () => {
-	test("an empty session draws the hidden activity slot", () => {
+	test("an empty session draws a hidden slot under the plugin's own role, not the host activity role", () => {
 		const hud = makeHud("hud-empty", false);
-		expect(drawn(hud.node())).toContain('"hidden":true');
-		expect(hudNode(undefined, false)).toBeTruthy();
+		const slot = nodeOf(hud.node());
+		expect({ kind: slot.kind, role: propsOf(slot).role, hidden: propsOf(slot).hidden }).toEqual({
+			kind: "row",
+			role: "todo-ng.hud",
+			hidden: true,
+		});
+		expect(byRole(hudNode(undefined, false), "omp.hud.activity")).toEqual([]);
+	});
+
+	test("the pill sits in a clickable todo-ng.toggle row whose click opens and closes the popover", () => {
+		const hud = makeHud("hud-toggle");
+		const row = nodeOf(hud.node());
+		expect(propsOf(row).role).toBe("omp.hud.activity");
+		const [pill] = byRole(row, "omp.hud.todo");
+		if (pill === undefined) throw new Error("no pill column");
+		const [toggle] = byRole(pill, "todo-ng.toggle");
+		if (toggle === undefined) throw new Error("no toggle row");
+		expect({ kind: toggle.kind, click: clickOf(toggle) }).toEqual({ kind: "row", click: "todo-ng.toggle" });
+		expect(byRole(toggle, "todo-ng.visual").map((visual) => [visual.kind, propsOf(visual).mode])).toEqual([["checklist", "hud"]]);
+		expect(nodesOf(row).filter((node) => node.kind === "card")).toEqual([]);
+		const event = { type: "action" as const, key: "todo-ng.hud", act: "todo-ng.toggle", mods: [] };
+		row.handlers.onAction?.("todo-ng.toggle", event);
+		expect(hud.expanded()).toBe(true);
+		const open = nodeOf(hud.node());
+		expect(byRole(open, "todo-ng.popover")).toHaveLength(1);
+		open.handlers.onAction?.("todo-ng.toggle", event);
+		expect(hud.expanded()).toBe(false);
+		expect(byRole(hud.node(), "todo-ng.popover")).toEqual([]);
 	});
 
 	test("a todo change reaches the pill after a repaint", () => {
@@ -138,101 +171,82 @@ describe("HUD", () => {
 	});
 });
 
-describe("panel selection", () => {
-	test("key ids map to navigation, activation and cancel", () => {
-		expect(panelKeyCommand("tab")).toBe("next");
-		expect(panelKeyCommand("down")).toBe("next");
-		expect(panelKeyCommand("shift+tab")).toBe("previous");
-		expect(panelKeyCommand("up")).toBe("previous");
-		expect(panelKeyCommand("enter")).toBe("activate");
-		expect(panelKeyCommand("escape")).toBe("cancel");
-		expect(panelKeyCommand("ctrl+c")).toBeUndefined();
-		expect(panelKeyCommand("a")).toBeUndefined();
+describe("panel picker", () => {
+	test("the picker offers edit goal then one entry per item, and each label maps back to one choice", () => {
+		const fx = fixture(`${DIR}/panel-picker-${process.pid}`);
+		fillBranch(fx.raw, 600);
+		const snapshot = toSnapshot(liveState(fx.session));
+		const ids = itemIds(snapshot);
+		const picker = panelPicker(snapshot, { kind: "goal" });
+		expect(picker.options).toHaveLength(ids.length + 1);
+		expect(picker.initialIndex).toBe(0);
+		expect(picker.choiceOf(picker.options[0]?.label)).toEqual({ kind: "goal" });
+		expect(picker.options.slice(1).map((option) => picker.choiceOf(option.label))).toEqual(ids.map((id) => ({ kind: "explain", id })));
 	});
 
-	test("selection wraps at both ends", () => {
-		expect(stepSelection(4, 3, 1)).toBe(0);
-		expect(stepSelection(4, 0, -1)).toBe(3);
-		expect(stepSelection(4, 1, 1)).toBe(2);
-		expect(stepSelection(4, 1, -1)).toBe(0);
-		expect(stepSelection(1, 0, 1)).toBe(0);
+	test("cancelling or an unknown label closes the panel", () => {
+		const picker = panelPicker(snapshotOf("t1"), { kind: "goal" });
+		expect(picker.choiceOf(undefined)).toEqual({ kind: "close" });
+		expect(picker.choiceOf("not an option")).toEqual({ kind: "close" });
 	});
 
-	test("goal, items and close are the entries and activation maps to a choice", () => {
-		const snapshot = snapshotOf("t1", "t2");
-		expect(panelSize(snapshot)).toBe(4);
-		expect(selectionChoice(snapshot, 0)).toEqual({ kind: "goal" });
-		expect(selectionChoice(snapshot, 1)).toEqual({ kind: "explain", id: "t1" });
-		expect(selectionChoice(snapshot, 2)).toEqual({ kind: "explain", id: "t2" });
-		expect(selectionChoice(snapshot, 3)).toEqual({ kind: "close" });
-		expect(selectionChoice(snapshot, 9)).toEqual({ kind: "close" });
-		expect(selectionChoice(snapshot, -5)).toEqual({ kind: "goal" });
-		expect(itemIds(snapshot)).toEqual(["t1", "t2"]);
+	test("reopening after an explanation edit starts on that item", () => {
+		const picker = panelPicker(snapshotOf("t1", "t2"), { kind: "explain", id: "t2" });
+		expect(picker.initialIndex).toBe(2);
+		expect(picker.choiceOf(picker.options[picker.initialIndex]?.label)).toEqual({ kind: "explain", id: "t2" });
+		expect(panelPicker(snapshotOf("t1"), { kind: "explain", id: "gone" }).initialIndex).toBe(0);
 	});
 
-	test("an empty list has only goal and close", () => {
-		const snapshot = snapshotOf();
-		expect(panelSize(snapshot)).toBe(2);
-		expect(selectionChoice(snapshot, 1)).toEqual({ kind: "close" });
+	test("items with the same title still get distinct labels that each select their own item", () => {
+		const snapshot: TodoNgSnapshot = {
+			goal: null,
+			phases: [{ name: "Delivery", items: [itemOf("a"), { ...itemOf("b"), title: "Task a" }] }],
+		};
+		const picker = panelPicker(snapshot, { kind: "goal" });
+		const labels = picker.options.map((option) => option.label);
+		expect(new Set(labels).size).toBe(labels.length);
+		expect(labels.slice(1).map((label) => picker.choiceOf(label))).toEqual([
+			{ kind: "explain", id: "a" },
+			{ kind: "explain", id: "b" },
+		]);
+	});
+
+	test("external text reaches the picker on one line without tabs or control characters", () => {
+		const snapshot: TodoNgSnapshot = {
+			goal: { objective: "Ship\tit\nnow\u0007", measure: "m", doneWhen: "d" },
+			phases: [{ name: "P", items: [{ ...itemOf("x"), title: "Fix\nthe\tbug", explanation: "line one\nline two" }] }],
+		};
+		const picker = panelPicker(snapshot, { kind: "goal" });
+		for (const option of picker.options) {
+			for (const text of [option.label, option.description ?? ""]) {
+				expect([...text].filter((char) => (char.codePointAt(0) ?? 0) < 0x20)).toEqual([]);
+			}
+		}
 	});
 });
 
-describe("panel view", () => {
-	test("its card lists edit goal, the items, then close", () => {
-		const fx = fixture(`${DIR}/panel-view-${process.pid}`);
-		fillBranch(fx.raw, 600);
-		const ids = itemIds(toSnapshot(liveState(fx.session)));
-		const card = nodeOf(panelView(fx.session, 0, () => {}));
-		expect(card.kind).toBe("card");
-		expect(propsOf(card)).toMatchObject({ role: "todo-ng.panel", head: "Todo NG" });
-		const acts = card.children().map(clickOf);
-		expect(acts).toContain("todo-ng.goal");
-		expect(acts).toContain("close");
-		for (const id of ids) expect(acts).toContain(`todo-ng.explain:${id}`);
+describe("ui unavailable", () => {
+	test("its message renders as one warning text node", () => {
+		const view = nodeOf(uiUnavailableNode());
+		expect({ kind: view.kind, role: propsOf(view).role, tone: propsOf(view).tone }).toEqual({
+			kind: "text",
+			role: "todo-ng.ui-unavailable",
+			tone: "warning",
+		});
 	});
 
-	test("keys move the selection and activate the entry under it", () => {
-		const fx = fixture(`${DIR}/panel-keys-${process.pid}`);
-		fillBranch(fx.raw, 600);
-		const first = itemIds(toSnapshot(liveState(fx.session)))[0];
-		if (first === undefined) throw new Error("fixture has no todo item");
-		const choices: PanelChoice[] = [];
-		const card = nodeOf(panelView(fx.session, 0, (choice) => choices.push(choice)));
-		const key = (id: string) => ({ id, kind: "press" as const, raw: "" });
-		expect(card.handlers.onKey?.(key("a"))).toBe(false);
-		expect(card.handlers.onKey?.(key("up"))).toBe(true);
-		expect(card.handlers.onKey?.(key("enter"))).toBe(true);
-		expect(choices).toEqual([{ kind: "close" }]);
-		expect(card.handlers.onKey?.(key("down"))).toBe(true);
-		expect(card.handlers.onKey?.(key("down"))).toBe(true);
-		expect(card.handlers.onKey?.(key("enter"))).toBe(true);
-		expect(choices.at(-1)).toEqual({ kind: "explain", id: first });
-		expect(card.handlers.onKey?.(key("escape"))).toBe(true);
-		expect(choices.at(-1)).toEqual({ kind: "close" });
-	});
-
-	test("the rows dispatch their acts to a choice", () => {
-		const fx = fixture(`${DIR}/panel-acts-${process.pid}`);
-		fillBranch(fx.raw, 600);
-		const ids = itemIds(toSnapshot(liveState(fx.session)));
-		const choices: PanelChoice[] = [];
-		const card = nodeOf(panelView(fx.session, 0, (choice) => choices.push(choice)));
-		const event = (act: string) => ({ type: "action" as const, key: "todo-ng.panel", act, mods: [] });
-		card.handlers.onAction?.("todo-ng.goal", event("todo-ng.goal"));
-		card.handlers.onAction?.("todo-ng.explain:missing-task", event("todo-ng.explain:missing-task"));
-		for (const id of ids) card.handlers.onAction?.(`todo-ng.explain:${id}`, event(`todo-ng.explain:${id}`));
-		card.handlers.onAction?.("close", event("close"));
-		const expected: PanelChoice[] = [{ kind: "goal" }, ...ids.map((id): PanelChoice => ({ kind: "explain", id })), { kind: "close" }];
-		expect(choices).toEqual(expected);
-	});
-
-	test("the first entry activates the goal editor", () => {
-		const fx = fixture(`${DIR}/panel-goal-key-${process.pid}`);
-		fillBranch(fx.raw, 600);
-		const choices: PanelChoice[] = [];
-		const card = nodeOf(panelView(fx.session, 0, (choice) => choices.push(choice)));
-		card.handlers.onKey?.({ id: "enter", kind: "press", raw: "" });
-		expect(choices).toEqual([{ kind: "goal" }]);
+	test("its text follows the omomp language at render time", () => {
+		const before = process.env.OMOMP_LANG;
+		try {
+			process.env.OMOMP_LANG = "zh";
+			const zh = propsOf(nodeOf(uiUnavailableNode())).text;
+			process.env.OMOMP_LANG = "en";
+			const en = propsOf(nodeOf(uiUnavailableNode())).text;
+			expect([zh, en]).toEqual(["Todo NG 编辑器需要交互式界面。", "Todo NG editor requires an interactive UI."]);
+		} finally {
+			if (before === undefined) delete process.env.OMOMP_LANG;
+			else process.env.OMOMP_LANG = before;
+		}
 	});
 });
 

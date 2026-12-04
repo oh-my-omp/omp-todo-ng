@@ -74,41 +74,18 @@ function goalKv(goal: TodoNgSnapshot["goal"], fields: "objective" | "all" = "all
 	);
 }
 
-export function explainAction(id: string): string {
-	return `todo-ng.explain:${id}`;
-}
-
-export function describeSnapshot(snapshot: TodoNgSnapshot, editable = false, selectedId?: string): JSXNode[] {
+export function describeSnapshot(snapshot: TodoNgSnapshot): JSXNode[] {
 	const body: JSXNode[] = [
 		goalKv(snapshot.goal),
 		node("checklist", { role: "todo-ng.list", mode: "full", phases: snapshotPhases(snapshot) }, "list"),
 	];
 	if (snapshot.phases.every((phase) => phase.items.length === 0))
 		body.push(node("text", { text: tr("Todo list is empty.", "待办列表为空。") }));
-	if (editable) {
-		for (const phase of snapshot.phases) {
-			for (const item of phase.items) {
-				const label = `${tr("Edit explanation", "编辑说明")}: ${item.title}`;
-				body.push(
-					node(
-						"row",
-						{
-							role: "omp.btn",
-							actions: { click: explainAction(item.id) },
-							title: label,
-							tone: selectedId === item.id ? "accent" : undefined,
-							children: node("text", { text: label }),
-						},
-						explainAction(item.id),
-					),
-				);
-			}
-		}
-	}
 	return body;
 }
 
 export const HUD_OPEN_ACTION = "todo-ng.open";
+export const HUD_TOGGLE_ACTION = "todo-ng.toggle";
 
 export type HudHandlers = {
 	readonly onToggle: (collapsed: boolean) => void;
@@ -154,6 +131,7 @@ export function describeTodoHud(snapshot: TodoNgSnapshot, expanded = false, hand
 			gap: "sm",
 			onAction: (act) => {
 				if (act === HUD_OPEN_ACTION) handlers.onOpen();
+				if (act === HUD_TOGGLE_ACTION) handlers.onToggle(expanded);
 			},
 			children: node(
 				"col",
@@ -163,14 +141,12 @@ export function describeTodoHud(snapshot: TodoNgSnapshot, expanded = false, hand
 					gap: "none",
 					children: [
 						node(
-							"card",
+							"row",
 							{
+								role: "todo-ng.toggle",
 								aria: tr("Todo NG disclosure", "Todo NG 展开项"),
-								head: `${label} ${closed}/${total}`,
-								variant: "bare",
-								collapsible: true,
-								collapsed: !expanded,
-								onToggle: (collapsed) => handlers.onToggle(collapsed),
+								title: `${label} ${closed}/${total}`,
+								actions: { click: HUD_TOGGLE_ACTION },
 								children: node("checklist", { role: "todo-ng.visual", mode: "hud", phases: snapshotPhases(snapshot) }, "visual"),
 							},
 							"control",
