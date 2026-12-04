@@ -1,14 +1,17 @@
 import type { AgentSession, ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import type { JSXNode } from "@oh-my-pi/pi-tui";
 import { escapeXmlText } from "@oh-my-pi/pi-utils";
 import { deferDuringCompaction, isCompacting } from "../omomp-shared/compact-handoff.ts";
 import { createDeltaStream } from "../omomp-shared/context-delta.ts";
+import { tr } from "../omomp-shared/i18n.ts";
 import { branchFacts } from "./branch.ts";
 import { liveState } from "./commit.ts";
 import { errorText } from "./errors.ts";
 import { currentTimeLine, formatClock } from "./format.ts";
 import { readProjectConfig } from "./project-config.ts";
+import { type RenderedMessage, reminderChecklist } from "./reminder-checklist.ts";
 import { sessionOf } from "./session.ts";
-import { dueAt, elapsedOf, OVERTIME_TYPE } from "./state.ts";
+import { dueAt, elapsedOf, OVERTIME_TYPE, overtimeDetailsSchema } from "./state.ts";
 
 type DeadlineBinding = {
 	readonly ctx: ExtensionContext;
@@ -29,7 +32,33 @@ This item's estimate is closed: estimate on it is rejected. If the work needs mo
 Do not lower the expected outcome, acceptance criteria or quality, and do not reset the list or remove and recreate this item to escape the overrun.`;
 }
 
+function minutesText(minutes: number): string {
+	return tr(`${minutes} min`, `${minutes} 分钟`);
+}
+
+export function renderOvertime(message: RenderedMessage): JSXNode | undefined {
+	const parsed = overtimeDetailsSchema.safeParse(message.details);
+	if (!parsed.success) return undefined;
+	const { title, estimatedMinutes, elapsedMs } = parsed.data;
+	const overdueAt = formatClock(parsed.data.dueAt ?? message.timestamp, message.timestamp);
+	const spent = Math.max(1, Math.round(elapsedMs / 60_000));
+	return reminderChecklist(
+		[
+			{
+				text: title,
+				status: "active",
+				note: tr(
+					`estimate ${minutesText(estimatedMinutes)} · spent ${minutesText(spent)}`,
+					`预计 ${minutesText(estimatedMinutes)} · 已用 ${minutesText(spent)}`,
+				),
+			},
+		],
+		tr(`Todo overtime since ${overdueAt}`, `待办 ${overdueAt} 起超时`),
+	);
+}
+
 export function registerOvertime(pi: ExtensionAPI): void {
+	pi.registerMessageRenderer(OVERTIME_TYPE, renderOvertime);
 	const deltas = createDeltaStream(OVERTIME_TYPE);
 	let active: DeadlineBinding | undefined;
 	const pending = new Set<string>();
@@ -77,7 +106,7 @@ export function registerOvertime(pi: ExtensionAPI): void {
 							continue;
 						}
 						const elapsedMs = elapsedOf(item.progress, now, facts.waits);
-						const details = { budgetId: estimate.budgetId, title: item.title, estimatedMinutes: estimate.minutes, elapsedMs };
+						const details = { budgetId: estimate.budgetId, title: item.title, estimatedMinutes: estimate.minutes, elapsedMs, dueAt: due };
 						try {
 							const notice = deltas.atPrompt(binding.ctx, {
 								kind: "text",

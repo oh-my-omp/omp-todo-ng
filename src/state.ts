@@ -19,6 +19,7 @@ export const overtimeDetailsSchema = z.object({
 	title: z.string(),
 	estimatedMinutes: z.number(),
 	elapsedMs: z.number(),
+	dueAt: z.number().optional(),
 });
 
 export const planningDeliverySchema = z.object({ key: z.string(), overdue: z.array(z.string()).optional() });

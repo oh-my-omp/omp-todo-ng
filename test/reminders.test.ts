@@ -3,9 +3,18 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
-import { AgentSession, type ExtensionAPI, type ExtensionContext, type ExtensionEvent, Settings } from "@oh-my-pi/pi-coding-agent";
+import {
+	AgentSession,
+	type ExtensionAPI,
+	type ExtensionContext,
+	type ExtensionEvent,
+	type MessageRenderer,
+	Settings,
+} from "@oh-my-pi/pi-coding-agent";
+import { createNoOpUIContext } from "@oh-my-pi/pi-coding-agent/extensibility/utils";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import { resolveChildren, type UiNode } from "@oh-my-pi/pi-tui";
 import { enterCompactionBarrier, releaseCompactionBarrier } from "../omomp-shared/compact-handoff.ts";
 import { contextMessages, continuation, registerReminders } from "../src/reminders.ts";
 import { runTodo } from "../src/tool.ts";
@@ -81,7 +90,10 @@ describe("cut-off reminder", () => {
 		for (const { id, ref } of registered.splice(0)) AgentRegistry.global().unregister(id, ref);
 	});
 
-	async function cutOff(cwd: string) {
+	type StatusWrite = { readonly key: string; readonly text: string | undefined };
+	type CutOffOptions = { readonly stop?: Record<string, unknown>; readonly ui?: boolean };
+
+	async function cutOff(cwd: string, options: CutOffOptions = {}) {
 		const now = Date.parse("2026-11-22T01:00:00.000Z");
 		setSystemTime(now);
 		const manager = SessionManager.inMemory("/tmp/todo-ng-cutoff-barrier");
@@ -107,7 +119,11 @@ describe("cut-off reminder", () => {
 		await runPersisted(host, valid);
 
 		const handlers = new Map<string, ((event: ExtensionEvent, ctx: ExtensionContext) => unknown)[]>();
-		const sent: unknown[] = [];
+		const renderers = new Map<string, MessageRenderer>();
+		const commands = new Map<string, (args: string, ctx: ExtensionContext) => Promise<void>>();
+		const statuses: StatusWrite[] = [];
+		const widgets: unknown[] = [];
+		const sent: { readonly customType: string; readonly content: string; readonly details: unknown }[] = [];
 		const warnings: string[] = [];
 		const timers = new Map<Timer, () => void>();
 		let nextTimer = 0;
@@ -116,10 +132,14 @@ describe("cut-off reminder", () => {
 			on: (name: string, handler: (event: ExtensionEvent, ctx: ExtensionContext) => unknown) => {
 				handlers.set(name, [...(handlers.get(name) ?? []), handler]);
 			},
-			registerMessageRenderer: () => {},
+			registerMessageRenderer: (type: string, renderer: MessageRenderer) => {
+				renderers.set(type, renderer);
+			},
 			registerShortcut: () => {},
-			registerCommand: () => {},
-			sendMessage: (msg: unknown) => {
+			registerCommand: (name: string, command: { handler: (args: string, ctx: ExtensionContext) => Promise<void> }) => {
+				commands.set(name, command.handler);
+			},
+			sendMessage: (msg: { readonly customType: string; readonly content: string; readonly details: unknown }) => {
 				sent.push(msg);
 			},
 			logger: { warn: (message: string) => warnings.push(message) },
@@ -131,7 +151,13 @@ describe("cut-off reminder", () => {
 			cwd,
 			agent: { id: agentId, kind: "main" },
 			sessionManager: manager,
-			hasUI: false,
+			hasUI: options.ui === true,
+			ui: {
+				setStatus: (key: string, text: string | undefined) => statuses.push({ key, text }),
+				setWidget: (...args: unknown[]) => widgets.push(args),
+				getEditorText: () => "",
+				notify: () => {},
+			},
 			isIdle: () => true,
 			hasPendingMessages: () => false,
 			setTimeout: (cb: () => void) => {
@@ -149,13 +175,113 @@ describe("cut-off reminder", () => {
 				{
 					type: "agent_end",
 					willContinue: false,
-					messages: [{ role: "assistant", stopReason: "error", content: [], timestamp: now }],
+					messages: [{ role: "assistant", stopReason: "error", content: [], timestamp: now, ...options.stop }],
 				} as unknown as ExtensionEvent,
 				ctx,
 			);
 		}
-		return { manager, timers, sent, warnings };
+		return { manager, timers, sent, warnings, renderers, commands, statuses, widgets, ctx, now };
 	}
+
+	function nodesIn(value: unknown): UiNode[] {
+		return resolveChildren(value)().flatMap((child) => [child, ...nodesIn(child.children())]);
+	}
+
+	function checklistOf(value: unknown): UiNode<"checklist"> {
+		const found = nodesIn(value).filter((child): child is UiNode<"checklist"> => child.kind === "checklist");
+		expect(found).toHaveLength(1);
+		const first = found[0];
+		if (first === undefined) throw new Error("Expected one checklist");
+		return first;
+	}
+
+	const quotaStop = {
+		errorStatus: 429,
+		errorMessage: "429 You exceeded your current quota. Please retry in 360s.",
+	};
+
+	test("the cut-off reminder renders through its registered renderer as a reminder checklist of the open items", async () => {
+		const { timers, sent, renderers } = await cutOff("/tmp/todo-ng-cutoff-render");
+		const fireTimer = [...timers.values()][0];
+		if (fireTimer === undefined) throw new Error("Expected an armed cut-off timer");
+		fireTimer();
+		const message = sent[0];
+		if (message === undefined) throw new Error("Expected the cut-off reminder");
+		const renderer = renderers.get(message.customType);
+		if (renderer === undefined) throw new Error("Expected a registered reminder renderer");
+		const rendered = renderer(
+			{
+				role: "custom",
+				customType: message.customType,
+				content: message.content,
+				display: true,
+				details: message.details,
+				timestamp: Date.now(),
+			},
+			{ expanded: false },
+			createNoOpUIContext().theme,
+		);
+		const list = checklistOf(rendered);
+		expect(nodesIn(rendered).map((child) => child.kind)).toEqual(["checklist"]);
+		const props = list.props();
+		expect(props.mode).toBe("reminder");
+		expect(props.role).toBe("todo-ng.reminder");
+		expect(props.note).toBe("1 incomplete todo - reminder 1/3");
+		expect(props.phases.flatMap((phase) => phase.items).map((item) => ({ text: item.text, status: item.status }))).toEqual([
+			{ text: "t", status: "active" },
+		]);
+		expect(JSON.stringify(props)).not.toContain("system-reminder");
+	});
+
+	test("a reminder saved before item statuses were recorded still renders its items as pending", async () => {
+		const { renderers } = await cutOff("/tmp/todo-ng-cutoff-legacy");
+		const renderer = renderers.get("mouriya.omp.todo-more.reminder");
+		if (renderer === undefined) throw new Error("Expected a registered reminder renderer");
+		const rendered = renderer(
+			{
+				role: "custom",
+				customType: "mouriya.omp.todo-more.reminder",
+				content: "unused",
+				display: true,
+				timestamp: Date.now(),
+				details: { items: [{ phase: "Delivery", title: "Plan\tthe replacement" }], attempt: 2, max: 3 },
+			},
+			{ expanded: false },
+			createNoOpUIContext().theme,
+		);
+		const items = checklistOf(rendered)
+			.props()
+			.phases.flatMap((phase) => phase.items);
+		expect(items.map((item) => item.status)).toEqual(["pending"]);
+		expect(items[0]?.text).not.toContain("\t");
+	});
+
+	test("an account quota 429 puts the scheduled reminder on one status key, never a widget, and clears it when the wait ends", async () => {
+		const { timers, statuses, widgets, sent, now } = await cutOff("/tmp/todo-ng-cutoff-quota", { stop: quotaStop, ui: true });
+		expect(widgets).toEqual([]);
+		expect(statuses).toHaveLength(1);
+		const shown = statuses[0];
+		expect(shown?.key).toBe("todo-ng.quota-reminder");
+		expect(shown?.text).toContain("Ctrl+N");
+		const fireTimer = [...timers.values()][0];
+		if (fireTimer === undefined) throw new Error("Expected an armed quota timer");
+		timers.clear();
+		setSystemTime(now + 360_000 + 60_000);
+		fireTimer();
+		expect(sent).toHaveLength(1);
+		expect(statuses.map((write) => write.key)).toEqual(["todo-ng.quota-reminder", "todo-ng.quota-reminder"]);
+		expect(statuses[1]?.text).toBeUndefined();
+		expect(widgets).toEqual([]);
+	});
+
+	test("cancelling a quota wait clears its status key", async () => {
+		const { statuses, commands, ctx, sent } = await cutOff("/tmp/todo-ng-cutoff-quota-cancel", { stop: quotaStop, ui: true });
+		const cancel = commands.get("todo-ng-cancel");
+		if (cancel === undefined) throw new Error("Expected the cancel command");
+		await cancel("", ctx);
+		expect(statuses.map((write) => write.text === undefined)).toEqual([false, true]);
+		expect(sent).toEqual([]);
+	});
 
 	function projectDir(config: string): string {
 		const dir = mkdtempSync(join(tmpdir(), "todo-ng-cutoff-"));
