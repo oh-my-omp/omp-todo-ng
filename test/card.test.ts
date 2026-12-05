@@ -1,10 +1,10 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import "@oh-my-pi/pi-coding-agent/ui/tools/index";
 import { printRows } from "@oh-my-pi/pi-coding-agent/ui/print-rows";
 import type { ToolResult, ToolView, ToolViewState } from "@oh-my-pi/pi-coding-agent/ui/tools/contract";
-import { legacyPresenter } from "@oh-my-pi/pi-coding-agent/ui/tools/legacy";
+import { type LegacyTerm, legacyPresenter } from "@oh-my-pi/pi-coding-agent/ui/tools/legacy";
 import { toolPresenter } from "@oh-my-pi/pi-coding-agent/ui/tools/registry";
-import { resolveChildren, type UiKind, type UiNode } from "@oh-my-pi/pi-tui";
+import { resolveChildren, setNativeRenderingForTest, type UiKind, type UiNode } from "@oh-my-pi/pi-tui";
 import { stripEscapes } from "@oh-my-pi/pi-tui/text/ansi";
 import { TODO_TOOL_DEFINITION } from "../index.ts";
 import type { TodoNgSnapshot } from "../src/state.ts";
@@ -104,36 +104,156 @@ function painted(view: ToolView | undefined): string[] {
 
 const count = (values: readonly string[], needle: string): number => values.filter((value) => value.includes(needle)).length;
 
-describe("one card per todo call", () => {
-	test("streaming arguments draw the uncommitted preview", () => {
-		const view = presenter.call?.(initArgs, streaming);
+type HeadShape = {
+	readonly status: { readonly kind: string; readonly name?: string; readonly tone?: string };
+	readonly label: unknown;
+	readonly summary: unknown;
+};
 
+function headOf(view: ToolView | undefined): HeadShape {
+	const heads = withRole(view, "todo-ng.head");
+	expect(heads).toHaveLength(1);
+	const [status, label, summary] = resolveChildren(heads[0]?.children())();
+	if (status === undefined || label === undefined) throw new Error("Expected a status glyph and a label in the head row");
+	const props = status.props();
+	return {
+		status: { kind: status.kind, name: "name" in props ? props.name : undefined, tone: props.tone },
+		label: label.props(),
+		summary: summary?.props(),
+	};
+}
+
+function firstTermPart(view: ToolView | undefined): UiNode {
+	const term = view?.term as Partial<LegacyTerm> | undefined;
+	const [node] = resolveChildren(term?.parts?.[0])();
+	if (node === undefined) throw new Error("Expected the hooks to draw a terminal part");
+	return node;
+}
+
+const bare: ToolResult<TodoNgDetails> = {
+	content: [{ type: "text", text: "Todo list initialized." }],
+	details: {
+		op: "init",
+		operations: ["init"],
+		phases: [{ name: "Imported", tasks: [{ content: "Plain task", status: "pending" }] }],
+		storage: "session",
+		todoMore: true,
+		more: {
+			goal: null,
+			phases: [
+				{
+					name: "Imported",
+					items: [{ id: "t1", title: "Plain task", explanation: null, status: "pending", estimate: { kind: "missing" }, commit: null }],
+				},
+			],
+		},
+	},
+};
+
+const failed: ToolResult<TodoNgDetails> = { ...result, content: [{ type: "text", text: "done_id t9 does not exist" }], isError: true };
+
+afterEach(() => setNativeRenderingForTest(false));
+
+describe("terminal todo card", () => {
+	test("a streaming call draws the head row with a spinner, the label and the goal first, then the call preview", () => {
+		const view = presenter.call?.(initArgs, streaming);
+		expect(firstTermPart(view).props().role).toBe("todo-ng.card");
+		expect(headOf(view)).toEqual({
+			status: { kind: "spinner", name: undefined, tone: undefined },
+			label: expect.objectContaining({ spans: [{ t: "Todo", s: "accent" }] }),
+			summary: expect.objectContaining({ text: "Stop the double render · add 2", tone: "muted" }),
+		});
 		const previews = withRole(view, "todo-ng.preview");
 		expect(previews).toHaveLength(1);
 		expect(ofKind(previews, "text").map((node) => node.props().text)).toContain(PREVIEW_MARKER);
 		expect(withRole(view, "todo-ng.panel")).toHaveLength(0);
-
-		const lines = painted(view);
-		expect(count(lines, PREVIEW_MARKER)).toBe(1);
-		expect(count(lines, "· 25m")).toBe(0);
 	});
 
-	test("once a result exists it replaces the call view with our panel under the host's progress head", () => {
+	test("once a result exists the head row comes first, with a success glyph and progress, then our panel", () => {
 		expect(presenter.merge).toBe(true);
 		const view = presenter.result?.(result, settled, initArgs);
 
+		expect(firstTermPart(view).props().role).toBe("todo-ng.card");
+		expect(headOf(view)).toEqual({
+			status: { kind: "icon", name: "status.success", tone: "success" },
+			label: expect.objectContaining({ spans: [{ t: "Todo", s: "accent" }] }),
+			summary: expect.objectContaining({ text: "0/2 · Stop the double render · add 2", tone: "muted" }),
+		});
 		expect(withRole(view, "todo-ng.preview")).toHaveLength(0);
 		expect(withRole(view, "todo-ng.panel")).toHaveLength(1);
-		expect(ofKind(view?.body, "checklist")).toHaveLength(1);
 		expect(withRole(view, "todo-ng.list")).toHaveLength(1);
-		expect(view?.head?.target).toBe("0/2");
-
-		const lines = painted(view);
-		expect(count(lines, PREVIEW_MARKER)).toBe(0);
-		expect(count(lines, "Read the merge path · 25m")).toBe(1);
-		expect(count(lines, "Objective: Stop the double render")).toBe(1);
+		expect(ofKind(withRole(view, "todo-ng.goal"), "kv").map((node) => node.props().items)).toEqual([
+			[{ k: "Objective", v: "Stop the double render" }],
+		]);
+		expect(itemTexts(view)).toEqual(["Read the merge path · 25m", "Set the flag · 10m"]);
 	});
 
+	test("a failed call draws the head row with an error glyph and the error text", () => {
+		const view = presenter.result?.(failed, settled, { done_id: "t9" });
+
+		expect(headOf(view).status).toEqual({ kind: "icon", name: "status.error", tone: "error" });
+		expect(headOf(view).summary).toEqual(expect.objectContaining({ text: "done t9" }));
+		const errors = ofKind(view?.body, "text").filter((node) => node.props().role === "todo-ng.error");
+		expect(errors.map((node) => ({ tone: node.props().tone, text: node.props().text }))).toEqual([
+			{ tone: "error", text: "done_id t9 does not exist" },
+		]);
+	});
+});
+
+describe("Tern todo card", () => {
+	test("a streaming call keeps the host's head and fills the body with the call preview, without a head row of ours", () => {
+		setNativeRenderingForTest(true);
+		const view = presenter.call?.(initArgs, streaming);
+		expect(view).toEqual(expect.objectContaining({ head: hostTodo.call?.(initArgs, streaming)?.head }));
+		const previews = withRole(view, "todo-ng.preview");
+		expect(previews).toHaveLength(1);
+		expect(ofKind(previews, "text").map((node) => node.props().text)).toContain(PREVIEW_MARKER);
+		expect(withRole(view, "todo-ng.head")).toHaveLength(0);
+	});
+
+	test("a result the host card holds whole keeps the host's native checklist body", () => {
+		setNativeRenderingForTest(true);
+		const view = presenter.result?.(bare, settled, { add: [{ title: "Plain task" }] });
+		const host = hostTodo.result?.(bare, settled, { add: [{ title: "Plain task" }] });
+
+		expect(view?.head).toEqual(host?.head);
+		expect(nodesIn(view?.body).map((node) => node.kind)).toEqual(nodesIn(host?.body).map((node) => node.kind));
+		expect(ofKind(view?.body, "checklist").map((node) => ({ role: node.props().role, mode: node.props().mode }))).toEqual([
+			{ role: undefined, mode: "full" },
+		]);
+	});
+
+	test("a goal and explanations fill the body with the same kinds under the host head, without a head row of ours", () => {
+		setNativeRenderingForTest(true);
+		const view = presenter.result?.(result, { ...settled, expanded: true }, initArgs);
+
+		expect(view?.head?.target).toBe("0/2");
+		expect(withRole(view, "todo-ng.head")).toHaveLength(0);
+		expect(ofKind(view?.body, "kv").map((node) => node.props().items.map((item) => item.k))).toEqual([
+			["Objective", "Measure", "Done when"],
+		]);
+		const notes = ofKind(view?.body, "checklist").flatMap((node) =>
+			node.props().phases.flatMap((phase) => phase.items.map((item) => item.note)),
+		);
+		expect(notes).toEqual([
+			expect.stringContaining("Follow the host view merge"),
+			expect.stringContaining("Declare mergeCallAndResult on the tool"),
+		]);
+	});
+
+	test("a failed call keeps the host's native error body", () => {
+		setNativeRenderingForTest(true);
+		const view = presenter.result?.(failed, settled, { done_id: "t9" });
+		const host = hostTodo.result?.(failed, settled, { done_id: "t9" });
+
+		expect(view?.tone).toBe("error");
+		expect(view?.head).toEqual(host?.head);
+		expect(nodesIn(view?.body).map((node) => node.kind)).toEqual(nodesIn(host?.body).map((node) => node.kind));
+		expect(withRole(view, "todo-ng.error")).toHaveLength(0);
+	});
+});
+
+describe("one card per todo call", () => {
 	test("an incremental update shows only the delta until expanded", () => {
 		const deltaArgs = { done_id: "t1" };
 		const [first, second] = snapshot.phases[0]?.items ?? [];

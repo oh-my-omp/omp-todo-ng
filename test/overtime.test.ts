@@ -2,14 +2,24 @@ import { describe, expect, setSystemTime, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AgentSession, type ExtensionAPI, type ExtensionContext, type ExtensionEvent, type SessionEntry } from "@oh-my-pi/pi-coding-agent";
+import {
+	AgentSession,
+	type ExtensionAPI,
+	type ExtensionContext,
+	type ExtensionEvent,
+	type MessageRenderer,
+	type SessionEntry,
+} from "@oh-my-pi/pi-coding-agent";
+import { createNoOpUIContext } from "@oh-my-pi/pi-coding-agent/extensibility/utils";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import type { TodoPhase as HostTodoPhase } from "@oh-my-pi/pi-coding-agent/tools/details/todo";
+import { printRows } from "@oh-my-pi/pi-coding-agent/ui/print-rows";
+import { resolveChildren, type UiNode } from "@oh-my-pi/pi-tui";
 import { enterCompactionBarrier, releaseCompactionBarrier } from "../omomp-shared/compact-handoff.ts";
 import { foldBranch } from "../src/branch.ts";
 import { commitTodoState } from "../src/commit.ts";
-import { registerOvertime } from "../src/overtime.ts";
+import { registerOvertime, renderOvertime } from "../src/overtime.ts";
 import {
 	elapsedOf,
 	OVERTIME_TYPE,
@@ -148,6 +158,7 @@ class SchedulerFixture {
 	readonly errors: string[] = [];
 	readonly deliveries: unknown[] = [];
 	readonly handlers = new Map<string, Handler[]>();
+	readonly renderers = new Map<string, MessageRenderer>();
 	idle = true;
 	manager = SessionManager.inMemory("/tmp/overtime-regression");
 	phases: HostTodoPhase[] = [];
@@ -178,6 +189,9 @@ class SchedulerFixture {
 			const handlers = this.handlers.get(event) ?? [];
 			handlers.push(handler);
 			this.handlers.set(event, handlers);
+		},
+		registerMessageRenderer: (type: string, renderer: MessageRenderer) => {
+			this.renderers.set(type, renderer);
 		},
 		sendMessage: ((message, options) => {
 			if (typeof message === "string") throw new Error("Expected a structured overtime warning");
@@ -473,6 +487,124 @@ describe("overtime deadline scheduling", () => {
 			expect(emitted[1]?.content).toContain(
 				`This reminder supersedes every earlier reminder from ${OVERTIME_TYPE}; only this one applies.`,
 			);
+		});
+	});
+});
+
+function nodesIn(value: unknown): UiNode[] {
+	return resolveChildren(value)().flatMap((child) => [child, ...nodesIn(child.children())]);
+}
+
+function clockOf(ms: number): string {
+	const date = new Date(ms);
+	return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+}
+
+function renderWarning(fixture: SchedulerFixture, warning: Warning): unknown {
+	const renderer = fixture.renderers.get(OVERTIME_TYPE);
+	if (renderer === undefined) throw new Error("Expected a registered overtime renderer");
+	return renderer(
+		{
+			role: "custom",
+			customType: warning.customType,
+			content: warning.content,
+			display: warning.display,
+			details: warning.details,
+			timestamp: Date.parse(warning.timestamp),
+		},
+		{ expanded: false },
+		createNoOpUIContext().theme,
+	);
+}
+
+describe("overtime warning renderer", () => {
+	test("a delivered warning renders as a reminder checklist of the overdue item and its overtime moment, never the system reminder", async () => {
+		await withScheduler(async (fixture) => {
+			await fixture.append(estimatedState());
+			await fixture.clock.advanceTo(epoch + 60_000);
+			const [warning] = warnings(fixture.manager);
+			if (warning === undefined) throw new Error("Expected the overtime warning");
+			expect(warning.content).toContain(`<system-reminder source="${OVERTIME_TYPE}">`);
+			const rendered = renderWarning(fixture, warning);
+			const nodes = nodesIn(rendered);
+			expect(nodes.map((child) => child.kind)).toEqual(["checklist"]);
+			const list = nodes[0];
+			if (list === undefined || list.kind !== "checklist") throw new Error("Expected a checklist");
+			const props = (list as UiNode<"checklist">).props();
+			expect(props.mode).toBe("reminder");
+			expect(props.role).toBe("omp.notice.todo");
+			expect(props.note).toBe(`overtime since ${clockOf(epoch + 60_000)}`);
+			expect(props.phases.flatMap((phase) => phase.items)).toEqual([
+				{ id: "p0.0", text: title, status: "active", note: "estimate 1 min · spent 1 min" },
+			]);
+			expect(JSON.stringify(props)).not.toContain("system-reminder");
+		});
+	});
+
+	test("the overtime text follows the omomp language at render time", async () => {
+		await withScheduler(async (fixture) => {
+			await fixture.append(estimatedState());
+			await fixture.clock.advanceTo(epoch + 60_000);
+			const [warning] = warnings(fixture.manager);
+			if (warning === undefined) throw new Error("Expected the overtime warning");
+			process.env.OMOMP_LANG = "zh";
+			try {
+				const list = nodesIn(renderWarning(fixture, warning))[0] as UiNode<"checklist">;
+				expect(list.props().note).toBe(`${clockOf(epoch + 60_000)} 起超时`);
+				expect(list.props().phases[0]?.items[0]?.note).toBe("预计 1 分钟 · 已用 1 分钟");
+			} finally {
+				process.env.OMOMP_LANG = "en";
+			}
+		});
+	});
+
+	test("a warning saved before the due time was recorded takes its own timestamp as the overtime moment", async () => {
+		await withScheduler(async (fixture) => {
+			const at = epoch + 5 * 60_000;
+			const rendered = fixture.renderers.get(OVERTIME_TYPE)?.(
+				{
+					role: "custom",
+					customType: OVERTIME_TYPE,
+					content: "unused",
+					display: true,
+					details: { budgetId: "legacy", title: "Legacy item", estimatedMinutes: 2, elapsedMs: 150_000 },
+					timestamp: at,
+				},
+				{ expanded: false },
+				createNoOpUIContext().theme,
+			);
+			const list = nodesIn(rendered)[0] as UiNode<"checklist">;
+			expect(list.props().note).toBe(`overtime since ${clockOf(at)}`);
+			expect(list.props().phases[0]?.items[0]?.note).toBe("estimate 2 min · spent 3 min");
+		});
+	});
+
+	test("in a terminal the warning paints as the host's warning notice box with the item and its overtime", async () => {
+		await withScheduler(async (fixture) => {
+			await fixture.append(estimatedState());
+			await fixture.clock.advanceTo(epoch + 60_000);
+			const [warning] = warnings(fixture.manager);
+			if (warning === undefined) throw new Error("Expected the overtime warning");
+			const rows = printRows(
+				() =>
+					renderOvertime({
+						role: "custom",
+						customType: warning.customType,
+						content: warning.content,
+						display: warning.display,
+						details: warning.details,
+						timestamp: Date.parse(warning.timestamp),
+					}),
+				80,
+			);
+			const plain = rows.map((row) => Bun.stripANSI(row));
+			expect(plain[0]).toBe("");
+			expect(plain.slice(1).every((row) => Bun.stringWidth(row) === 80)).toBe(true);
+			expect(rows.slice(1).every((row) => row.includes("\x1b[7m"))).toBe(true);
+			const text = plain.join("\n");
+			expect(text).toContain(`Todo overtime since ${clockOf(epoch + 60_000)}`);
+			expect(text).toContain(title);
+			expect(text).toContain("estimate 1 min · spent 1 min");
 		});
 	});
 });

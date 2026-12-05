@@ -82,7 +82,7 @@ export function callPreviewLines(call: TodoCallPreview): string[] {
 	return lines.map(forDisplay);
 }
 
-function forDisplay(text: string): string {
+export function forDisplay(text: string): string {
 	return replaceTabs(sanitizeText(text));
 }
 

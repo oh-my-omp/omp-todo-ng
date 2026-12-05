@@ -1,9 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { createNoOpUIContext } from "@oh-my-pi/pi-coding-agent/extensibility/utils";
-import { printRows } from "@oh-my-pi/pi-coding-agent/ui/print-rows";
 import { resolveChildren, type UiKind, type UiNode } from "@oh-my-pi/pi-tui";
 import { describeSnapshot, describeTodoHud, renderTodoResult } from "../src/native.ts";
-import { renderReminder } from "../src/reminders.ts";
 import type { TodoNgSnapshot, TodoStatus } from "../src/state.ts";
 import type { TodoNgDetails } from "../src/tool.ts";
 
@@ -120,7 +117,7 @@ function resultFor(more: TodoNgSnapshot): ResultInput {
 }
 
 function resultBody(result: ResultInput, expanded = false): UiNode {
-	return only(resolveChildren(renderTodoResult(result, { expanded }))());
+	return only(nodesIn(renderTodoResult(result, { expanded, isPartial: false })).filter((node) => node.props().role === "todo-ng.panel"));
 }
 
 function rows(value: unknown) {
@@ -286,6 +283,41 @@ describe("native todo HUD", () => {
 
 		expect(headings).toContain(label);
 	});
+
+	test("titles and phase names with a tab and control characters reach the pill, the checklist and the popover sanitized", () => {
+		const hasControl = (text: string): boolean =>
+			[...text].some((char) => {
+				const code = char.codePointAt(0) ?? 0;
+				return (code < 0x20 && code !== 0x0a) || code === 0x7f;
+			});
+		const hud = describeTodoHud(
+			{
+				goal: null,
+				phases: [
+					{
+						name: "Ph\tase\u0007",
+						items: [
+							{
+								id: "t1",
+								title: "Draft\tscene\u001b[31m\u0007",
+								status: "in_progress",
+								explanation: null,
+								estimate: { kind: "missing" },
+								commit: null,
+							},
+						],
+					},
+				],
+			},
+			true,
+		);
+		const heads = ofKind(hud, "card").map((node) => node.props().head);
+		const phases = ofKind(hud, "checklist").flatMap((node) => node.props().phases);
+		const shown = [...heads, ...phases.map((phase) => phase.title), ...phases.flatMap((phase) => phase.items.map((item) => item.text))];
+		expect(heads).toEqual([`Draft${" ".repeat(3)}scene 0/1`]);
+		expect(phases.map((phase) => phase.title)).toEqual([`Ph${" ".repeat(3)}ase`, `Ph${" ".repeat(3)}ase`]);
+		expect(shown.filter((text) => typeof text === "string" && hasControl(text))).toEqual([]);
+	});
 });
 
 describe("native result card", () => {
@@ -325,8 +357,7 @@ describe("native result card", () => {
 		);
 
 		expect(body.props().role).toBe("todo-ng.panel");
-		expect(ofKind(body, "kv")).toHaveLength(0);
-		expect(texts(body)).toContain("Objective: Ship");
+		expect(goalItems(body)).toEqual([{ k: "Objective", v: "Ship" }]);
 		expect(checklist(body).phases.map((phase) => phase.collapsed)).toEqual([true, false]);
 		expect(rows(body).map((item) => item.note)).toEqual([undefined, undefined]);
 		expect(rows(body)[1]?.text).toBe("Waiting task · 12m");
@@ -433,45 +464,6 @@ describe("native result card", () => {
 		expect(rows(body).map((item) => ({ text: item.text, status: item.status }))).toEqual([
 			{ text: "Plan the replacement · no estimate", status: "dropped" },
 		]);
-	});
-
-	test("active reminder renders only the reminder event and no todo items", () => {
-		const reminder = renderReminder(
-			{
-				role: "custom",
-				customType: "mouriya.omp.todo-more.reminder",
-				content: "unused",
-				display: true,
-				timestamp: Date.now(),
-				details: {
-					items: [
-						{ phase: "Delivery", title: "Plan the replacement" },
-						{ phase: "Delivery", title: "Implement the card" },
-					],
-					attempt: 1,
-					max: 3,
-					more: snapshot,
-				},
-			},
-			{ expanded: false },
-			createNoOpUIContext().theme,
-		);
-
-		const card = only(ofKind(reminder, "card"));
-		expect(card.props()).toMatchObject({
-			role: "todo-ng.reminder",
-			tone: "warning",
-			head: [{ t: "2 incomplete todos - reminder 1/3", s: "strong" }],
-		});
-		expect(ofKind(reminder, "checklist")).toHaveLength(0);
-		expect(ofKind(reminder, "kv")).toHaveLength(0);
-		expect(JSON.stringify(nodesIn(reminder).map((node) => node.props()))).not.toContain("Plan the replacement");
-
-		const ansi = printRows(() => card, 100).join("\n");
-		expect(ansi).toContain("2 incomplete");
-		expect(ansi).toContain("1/3");
-		expect(ansi).not.toContain("Plan the replacement");
-		expect(ansi).not.toContain("Implement the card");
 	});
 });
 

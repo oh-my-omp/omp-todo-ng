@@ -10,6 +10,7 @@ import { sessionOf } from "./session.ts";
 import { type TodoGoal, type TodoNgSnapshot, toSnapshot } from "./state.ts";
 
 const HUD_WIDGET_KEY = "todo-ng.hud";
+const UI_UNAVAILABLE_TYPE = "todo-ng.ui-unavailable";
 const GOAL_FIELDS = ["objective", "measure", "doneWhen"] as const;
 const EXPLANATION_FIELD = "explanation";
 const PANEL_GOAL_ACT = "todo-ng.goal";
@@ -217,6 +218,15 @@ export function panelView(session: HostListSession, start: number, done: (choice
 
 const NO_HUD_HANDLERS: HudHandlers = { onToggle: () => {}, onOpen: () => {} };
 
+export function uiUnavailableNode(): JSXNode {
+	return node("text", {
+		role: "todo-ng.ui-unavailable",
+		tone: "warning",
+		text: tr("Todo NG editor requires an interactive UI.", "Todo NG 编辑器需要交互式界面。"),
+		wrap: "word",
+	});
+}
+
 export function hudNode(snapshot: TodoNgSnapshot | undefined, expanded: boolean, handlers: HudHandlers = NO_HUD_HANDLERS): JSXNode {
 	const hud = snapshot === undefined ? null : describeTodoHud(snapshot, expanded, handlers);
 	return hud ?? node("row", { role: "omp.hud.activity", aria: tr("Todo NG progress", "Todo NG 进度"), hidden: true });
@@ -365,7 +375,7 @@ export function registerUi(pi: ExtensionAPI): void {
 	const open = async (ctx: ExtensionContext): Promise<void> => {
 		if (!ctx.hasUI) {
 			pi.sendMessage({
-				customType: "todo-ng.ui-unavailable",
+				customType: UI_UNAVAILABLE_TYPE,
 				content: "Todo NG editor requires an interactive UI.",
 				display: true,
 				attribution: "agent",
@@ -403,6 +413,8 @@ export function registerUi(pi: ExtensionAPI): void {
 		hud = controller;
 		ctx.ui.setWidget(HUD_WIDGET_KEY, () => controller.node, { placement: "aboveEditor" });
 	};
+
+	pi.registerMessageRenderer(UI_UNAVAILABLE_TYPE, (): JSXNode | undefined => uiUnavailableNode());
 
 	pi.on("session_start", (_event, ctx) => installHud(ctx));
 	const reinstall = (_event: unknown, ctx: ExtensionContext): void => {

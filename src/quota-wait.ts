@@ -24,18 +24,30 @@ export function cutOffWait(message: AssistantMessage, now: number): CutOffWait {
 
 export const quotaDeadline = (wait: QuotaWait): number => wait.resetAt + QUOTA_RESET_MARGIN_MS;
 
-function clock(ms: number): string {
+const pad = (value: number): string => String(value).padStart(2, "0");
+
+function clock(ms: number, now: number): string {
 	const date = new Date(ms);
-	return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+	const today = new Date(now);
+	const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+	const sameDay = date.getFullYear() === today.getFullYear() && date.getMonth() === today.getMonth() && date.getDate() === today.getDate();
+	return sameDay ? time : `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${time}`;
 }
 
-export function quotaNoticeLine(wait: QuotaWait, cancelKey: string, cancelCommand: string): string {
+export function quotaStatusLine(wait: QuotaWait, now: number): string {
+	const at = clock(quotaDeadline(wait), now);
+	return tr(`Todo ${at}`, `待办 ${at}`);
+}
+
+export function quotaNoticeLine(wait: QuotaWait, cancelKey: string, cancelCommand: string, now: number): string {
+	const resets = clock(wait.resetAt, now);
 	const reason =
 		wait.source === "hint"
-			? tr(`account quota 429, resets ${clock(wait.resetAt)}`, `账户配额 429，将于 ${clock(wait.resetAt)} 重置`)
-			: tr(`account quota 429, reset estimated ${clock(wait.resetAt)}`, `账户配额 429，预计于 ${clock(wait.resetAt)} 重置`);
+			? tr(`account quota 429, resets ${resets}`, `账户配额 429，将于 ${resets} 重置`)
+			: tr(`account quota 429, reset estimated ${resets}`, `账户配额 429，预计于 ${resets} 重置`);
+	const at = clock(quotaDeadline(wait), now);
 	return tr(
-		`Todo reminder scheduled for ${clock(quotaDeadline(wait))} (${reason}) · ${cancelKey} or /${cancelCommand} to cancel`,
-		`待办提醒计划于 ${clock(quotaDeadline(wait))} 发送（${reason}）· 按 ${cancelKey} 或 /${cancelCommand} 取消`,
+		`Todo reminder scheduled for ${at} (${reason}) · ${cancelKey} or /${cancelCommand} to cancel`,
+		`待办提醒计划于 ${at} 发送（${reason}）· 按 ${cancelKey} 或 /${cancelCommand} 取消`,
 	);
 }
