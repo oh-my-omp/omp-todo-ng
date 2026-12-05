@@ -1,80 +1,71 @@
-/* Warning: relies on omp placing above-editor widgets directly before its
- * activity line (`omp.hud.activity`). Todo NG's row shares that role, so Tern
- * gives it the line's box; it is laid over the line and keeps the dock's own
- * flex layout. The line's status column stops where that row's pill begins, so
- * no status text runs under it. */
-.sf-dock[data-surface="omp.session"] {
-	--todo-ng-dock-gap: 4px;
-	--todo-ng-pill-reserve: 120px;
+:has(> [data-role="omp.hud.activity"]:empty):not(:has(> :not([data-role="omp.hud.activity"]))) {
+	--todo-ng-dock-gap: clamp(0px, calc(4px - var(--sp-side, 0px) * 1000), 4px);
+	padding: 0;
+	background: none;
+	box-shadow: none;
+	margin-top: calc(0px - var(--todo-ng-dock-gap));
 }
-.sf-chat-spine.sf-dock[data-surface="omp.session"] {
-	--todo-ng-dock-gap: 0px;
-}
-.sf-dock[data-surface="omp.session"] :is([aria-label="Todo NG progress"], [aria-label="Todo NG 进度"]) {
+[data-role="omp.hud.activity"]:has(> [data-role="omp.hud.todo"] > [data-role="todo-ng.disclosure"]) {
 	pointer-events: none;
 }
-.sf-dock[data-surface="omp.session"] > .sf-col:not([data-role]):has(> :is([aria-label="Todo NG progress"], [aria-label="Todo NG 进度"])):not(:has(> :not(:is([aria-label="Todo NG progress"], [aria-label="Todo NG 进度"])))) {
+:has(> [data-role="omp.hud.activity"] > [data-role="omp.hud.todo"] > [data-role="todo-ng.disclosure"]):not(:has(> :not([data-role="omp.hud.activity"]))) {
+	--todo-ng-dock-gap: clamp(0px, calc(4px - var(--sp-side, 0px) * 1000), 4px);
 	padding: 0;
 	background: none;
 	box-shadow: none;
 }
-.sf-dock[data-surface="omp.session"] > .sf-col:not([data-role]):has(> :is([aria-label="Todo NG progress"], [aria-label="Todo NG 进度"]).sf-hidden):not(:has(> :not(:is([aria-label="Todo NG progress"], [aria-label="Todo NG 进度"])))) {
-	margin-top: calc(0px - var(--todo-ng-dock-gap));
-}
-.sf-dock[data-surface="omp.session"]
-	> .sf-col:not([data-role]):has(> :is([aria-label="Todo NG progress"], [aria-label="Todo NG 进度"]):not(.sf-hidden)):has(+ .sf-row[data-role="omp.hud.activity"]:not(.sf-hidden):not(.sf-void)) {
+:has(> [data-role="omp.hud.activity"] > [data-role="omp.hud.todo"] > [data-role="todo-ng.disclosure"]):not(
+		:has(> :not([data-role="omp.hud.activity"]))
+	):has(+ [data-role="omp.hud.activity"]) {
 	position: relative;
 	z-index: 1;
 	overflow: visible;
-}
-.sf-dock[data-surface="omp.session"]
-	> .sf-col:not([data-role]):has(> :is([aria-label="Todo NG progress"], [aria-label="Todo NG 进度"]):not(.sf-hidden)):has(+ .sf-row[data-role="omp.hud.activity"]:not(.sf-hidden):not(.sf-void)):not(:has(> :not(:is([aria-label="Todo NG progress"], [aria-label="Todo NG 进度"])))) {
 	margin-top: calc(0px - var(--todo-ng-dock-gap));
 }
-.sf-dock[data-surface="omp.session"]
-	> .sf-col:not([data-role]):has(+ .sf-row[data-role="omp.hud.activity"]:not(.sf-hidden):not(.sf-void))
-	> :is([aria-label="Todo NG progress"], [aria-label="Todo NG 进度"]):not(.sf-hidden) {
+:has(> [data-role="omp.hud.activity"] > [data-role="omp.hud.todo"] > [data-role="todo-ng.disclosure"]):not(
+		:has(> :not([data-role="omp.hud.activity"]))
+	):has(+ [data-role="omp.hud.activity"])
+	> [data-role="omp.hud.activity"] {
 	position: absolute;
 	top: calc(100% + var(--todo-ng-dock-gap));
 	left: 0;
 	right: 0;
 }
-.sf-dock[data-surface="omp.session"]:has(:is([aria-label="Todo NG progress"], [aria-label="Todo NG 进度"]):not(.sf-hidden))
-	.sf-row[data-role="omp.hud.activity"]:not(:is([aria-label="Todo NG progress"], [aria-label="Todo NG 进度"])) > [data-role="omp.hud.todo"] {
+:has(> * > [data-role="omp.hud.activity"] > [data-role="omp.hud.todo"] > [data-role="todo-ng.disclosure"]) {
+	--todo-ng-pill-reserve: 120px;
+}
+:has(> * > [data-role="omp.hud.activity"] > [data-role="omp.hud.todo"] > [data-role="todo-ng.disclosure"]) > [data-role="omp.hud.activity"] > [data-role="omp.hud.todo"] {
 	visibility: hidden;
 	pointer-events: none;
 }
-.sf-dock[data-surface="omp.session"]:has(:is([aria-label="Todo NG progress"], [aria-label="Todo NG 进度"]):not(.sf-hidden))
-	> .sf-row[data-role="omp.hud.activity"] > [data-role="omp.hud.status"] {
+:has(> * > [data-role="omp.hud.activity"] > [data-role="omp.hud.todo"] > [data-role="todo-ng.disclosure"]) > [data-role="omp.hud.activity"] > [data-role="omp.hud.status"] {
 	min-width: 0;
 	margin-right: calc(42px + 12px + var(--todo-ng-pill-reserve));
 	overflow: hidden;
 }
-.sf-dock[data-surface="omp.session"]:has(:is([aria-label="Todo NG progress"], [aria-label="Todo NG 进度"]):not(.sf-hidden))
-	> .sf-row[data-role="omp.hud.activity"] > [data-role="omp.hud.status"]
-	> .sf-row:has(> :is(.sf-shimmer, [data-role="omp.working.label"])) {
+:has(> * > [data-role="omp.hud.activity"] > [data-role="omp.hud.todo"] > [data-role="todo-ng.disclosure"])
+	> [data-role="omp.hud.activity"]
+	> [data-role="omp.hud.status"]
+	> [data-role="omp.working"] {
 	min-width: 0;
 	max-width: 100%;
 	overflow: hidden;
 }
-.sf-dock[data-surface="omp.session"]:has(:is([aria-label="Todo NG progress"], [aria-label="Todo NG 进度"]):not(.sf-hidden))
-	> .sf-row[data-role="omp.hud.activity"] > [data-role="omp.hud.status"] :is(.sf-shimmer, [data-role="omp.working.label"]) {
+:has(> * > [data-role="omp.hud.activity"] > [data-role="omp.hud.todo"] > [data-role="todo-ng.disclosure"])
+	> [data-role="omp.hud.activity"]
+	> [data-role="omp.hud.status"]
+	[data-role="omp.working.label"] {
 	flex: 0 1 auto;
 	min-width: 9ch;
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
-.sf-dock[data-surface="omp.session"]:has(:is([aria-label="Todo NG progress"], [aria-label="Todo NG 进度"]):not(.sf-hidden))
-	:is([aria-label="Todo NG progress"], [aria-label="Todo NG 进度"]) [data-role="omp.hud.todo"] {
-	max-width: var(--todo-ng-pill-reserve);
-}
-
-	:is([aria-label="Todo NG pill"], [aria-label="Todo NG 待办条"]) {
+[data-role="omp.hud.todo"]:has(> [data-role="todo-ng.disclosure"]) {
 	position: relative;
 	min-width: 0;
+	max-width: var(--todo-ng-pill-reserve, 120px);
 }
-
-	:is([aria-label="Todo NG disclosure"], [aria-label="Todo NG 展开项"]) {
+[data-role="omp.hud.todo"] > [data-role="todo-ng.disclosure"] {
 	position: relative;
 	overflow: visible;
 	width: auto !important;
@@ -84,7 +75,7 @@
 	background: none;
 	box-shadow: none;
 }
-	.sf-dock .sf-card:is([aria-label="Todo NG disclosure"], [aria-label="Todo NG 展开项"]) > .sf-card-head {
+[data-role="omp.hud.activity"] > [data-role="omp.hud.todo"] > [data-role="todo-ng.disclosure"] > [role="button"] {
 	position: absolute;
 	inset: 0;
 	z-index: 0;
@@ -92,21 +83,22 @@
 	margin: 0;
 	border: none;
 	padding: 0;
-	border-radius: 999px;
+	border-radius: max(
+		4px,
+		min(max(7px, calc(999px - var(--sp-side, 0px) * 1000)), calc(999px - var(--cn-gut, 0px) * 1000))
+	);
 	background: none;
 	outline-offset: -2px;
 	pointer-events: auto;
 	cursor: pointer;
 }
-	.sf-dock .sf-card:is([aria-label="Todo NG disclosure"], [aria-label="Todo NG 展开项"]) > .sf-card-head > * {
+[data-role="omp.hud.activity"] > [data-role="omp.hud.todo"] > [data-role="todo-ng.disclosure"] > [role="button"] > * {
 	opacity: 0;
 }
-	.sf-dock .sf-card:is([aria-label="Todo NG disclosure"], [aria-label="Todo NG 展开项"]) > .sf-card-head:hover {
+[data-role="omp.hud.activity"] > [data-role="omp.hud.todo"] > [data-role="todo-ng.disclosure"] > [role="button"]:hover {
 	background: var(--l1);
 }
-	.sf-chat-spine.sf-dock .sf-card:is([aria-label="Todo NG disclosure"], [aria-label="Todo NG 展开项"]) > .sf-card-head { border-radius: 7px; }
-	.sf-chat-console.sf-dock .sf-card:is([aria-label="Todo NG disclosure"], [aria-label="Todo NG 展开项"]) > .sf-card-head { border-radius: 4px; }
-	.sf-dock .sf-card:is([aria-label="Todo NG disclosure"], [aria-label="Todo NG 展开项"]) > .sf-card-body {
+[data-role="omp.hud.activity"] > [data-role="omp.hud.todo"] > [data-role="todo-ng.disclosure"] > div:not([role]) {
 	display: flex !important;
 	max-height: none !important;
 	min-width: 0;
@@ -121,19 +113,16 @@
 	visibility: hidden;
 	pointer-events: none;
 }
-[data-role="todo-ng.visual"] .sf-ck-pill > .sf-ring,
-[data-role="todo-ng.visual"] .sf-ck-pill > .t,
-[data-role="todo-ng.visual"] .sf-ck-pill > .n {
+[data-role="todo-ng.visual"] > button > * {
 	visibility: visible;
 }
- .sf-card:is([aria-label="Todo NG disclosure"], [aria-label="Todo NG 展开项"]):hover [data-role="todo-ng.visual"] .sf-ck-pill {
+[data-role="todo-ng.disclosure"]:hover [data-role="todo-ng.visual"] > button {
 	color: var(--t1);
 }
-[data-role="todo-ng.visual"] .sf-ck-pop {
+[data-role="todo-ng.visual"] > :not(button) {
 	display: none;
 }
-.sf-dock[data-surface="omp.session"]:has(> .sf-row[data-role="omp.hud"]:not(.sf-hidden):not(.sf-void))
-	:is([aria-label="Todo NG progress"], [aria-label="Todo NG 进度"]) {
+:has(> [data-role="omp.hud"] > [data-role="omp.hud.pill"]) [data-role="omp.hud.todo"]:has(> [data-role="todo-ng.disclosure"]) {
 	--todo-ng-hud-clear: var(--sf-hud-clear, 34px);
 }
 [data-role="todo-ng.popover"] {
@@ -158,37 +147,21 @@
 	min-width: 0;
 	flex-shrink: 0;
 }
-.sf-still [data-role="todo-ng.popover"] {
-	animation: none;
-	transition: none;
-}
 @media (prefers-reduced-motion: reduce) {
 	[data-role="todo-ng.popover"] {
 		animation: none !important;
 		transition: none !important;
 	}
 }
-
-
-[data-role="todo-ng.list"] .sf-ck-note {
+[data-role="todo-ng.list"] {
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 }
 [data-role="todo-ng.goal"] {
 	overflow-wrap: anywhere;
 }
-[data-role="todo-ng.panel"],
-[data-role="todo-ng.goal-editor"],
-[data-role="todo-ng.explanation-editor"] {
+[data-role="todo-ng.panel"] {
 	min-width: 0;
 	max-width: 100%;
-}
-[data-role="todo-ng.panel"] .sf-text,
-[data-role="todo-ng.goal-editor"] .sf-text,
-[data-role="todo-ng.explanation-editor"] .sf-text {
 	overflow-wrap: anywhere;
-}
-[data-role="todo-ng.goal-editor"] .sf-editor,
-[data-role="todo-ng.explanation-editor"] .sf-editor {
-	min-height: 80px;
 }

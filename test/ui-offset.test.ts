@@ -18,6 +18,7 @@ import {
 	panelView,
 	selectionChoice,
 	stepSelection,
+	uiUnavailableNode,
 } from "../src/ui.ts";
 import { appendTodoChange, fillBranch, fixture, messageEntry } from "./ui-fixture.ts";
 
@@ -54,6 +55,10 @@ function nodeOf(jsx: JSXNode): UiNode {
 	return jsx;
 }
 
+function nodesOf(node: UiNode): UiNode[] {
+	return [node, ...node.children().flatMap((child) => (isUiNode(child) ? nodesOf(child) : []))];
+}
+
 function itemOf(id: string): SnapshotItem {
 	return { id, title: `Task ${id}`, explanation: null, status: "pending", estimate: { kind: "missing" }, commit: null };
 }
@@ -76,6 +81,16 @@ describe("HUD", () => {
 		const hud = makeHud("hud-empty", false);
 		expect(drawn(hud.node())).toContain('"hidden":true');
 		expect(hudNode(undefined, false)).toBeTruthy();
+	});
+
+	test("the pill's disclosure is a collapsible card under the plugin's todo-ng.disclosure role", () => {
+		const hud = makeHud("hud-disclosure");
+		const row = nodeOf(hud.node());
+		expect(propsOf(row).role).toBe("omp.hud.activity");
+		const cards = nodesOf(row).filter((node) => node.kind === "card");
+		expect(
+			cards.map((card) => ({ role: propsOf(card).role, collapsible: propsOf(card).collapsible, collapsed: propsOf(card).collapsed })),
+		).toEqual([{ role: "todo-ng.disclosure", collapsible: true, collapsed: true }]);
 	});
 
 	test("a todo change reaches the pill after a repaint", () => {
@@ -135,6 +150,31 @@ describe("HUD", () => {
 		expect(opened).toBe(1);
 		expect(hud.expanded()).toBe(false);
 		expect(drawn(hud.node())).not.toContain("todo-ng.popover");
+	});
+});
+
+describe("ui unavailable", () => {
+	test("its message renders as one warning text node", () => {
+		const view = nodeOf(uiUnavailableNode());
+		expect({ kind: view.kind, role: propsOf(view).role, tone: propsOf(view).tone }).toEqual({
+			kind: "text",
+			role: "todo-ng.ui-unavailable",
+			tone: "warning",
+		});
+	});
+
+	test("its text follows the omomp language at render time", () => {
+		const before = process.env.OMOMP_LANG;
+		try {
+			process.env.OMOMP_LANG = "zh";
+			const zh = propsOf(nodeOf(uiUnavailableNode())).text;
+			process.env.OMOMP_LANG = "en";
+			const en = propsOf(nodeOf(uiUnavailableNode())).text;
+			expect([zh, en]).toEqual(["Todo NG 编辑器需要交互式界面。", "Todo NG editor requires an interactive UI."]);
+		} finally {
+			if (before === undefined) delete process.env.OMOMP_LANG;
+			else process.env.OMOMP_LANG = before;
+		}
 	});
 });
 

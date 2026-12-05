@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { AssistantMessage } from "@oh-my-pi/pi-ai";
-import { cutOffWait, QUOTA_RESET_MARGIN_MS, quotaDeadline } from "../src/quota-wait.ts";
+import { cutOffWait, QUOTA_RESET_MARGIN_MS, type QuotaWait, quotaDeadline, quotaNoticeLine, quotaStatusLine } from "../src/quota-wait.ts";
 
 const NOW = Date.UTC(2026, 9, 24, 14, 12, 44);
 
@@ -65,5 +65,51 @@ describe("the wait before a cut-off reminder", () => {
 	test("quota wording on another status, or a 429 without a message, keeps the grace window", () => {
 		expect(cutOffWait(errorStop(402, "You exceeded your current quota. Please retry in 360s."), NOW)).toEqual({ kind: "grace" });
 		expect(cutOffWait(errorStop(429, undefined), NOW)).toEqual({ kind: "grace" });
+	});
+});
+
+describe("the quota wait's status segment and notice", () => {
+	const at = (day: number, hours: number, minutes: number): number => new Date(2026, 11, day, hours, minutes).getTime();
+	const resetAt = (day: number, hours: number, minutes: number): QuotaWait => ({
+		kind: "quota",
+		resetAt: at(day, hours, minutes) - QUOTA_RESET_MARGIN_MS,
+		source: "hint",
+	});
+
+	test("a send time later today shows only hours and minutes", () => {
+		const wait = resetAt(5, 19, 22);
+		expect(quotaStatusLine(wait, at(5, 10, 20))).toBe("Todo 19:22");
+		expect(quotaNoticeLine(wait, "Ctrl+N", "todo-ng-cancel", at(5, 10, 20))).toBe(
+			"Todo reminder scheduled for 19:22 (account quota 429, resets 19:21) · Ctrl+N or /todo-ng-cancel to cancel",
+		);
+	});
+
+	test("a send time on another day carries its month and day", () => {
+		const wait = resetAt(7, 19, 22);
+		expect(quotaStatusLine(wait, at(5, 10, 20))).toBe("Todo 12-07 19:22");
+		expect(quotaNoticeLine(wait, "Ctrl+N", "todo-ng-cancel", at(5, 10, 20))).toBe(
+			"Todo reminder scheduled for 12-07 19:22 (account quota 429, resets 12-07 19:21) · Ctrl+N or /todo-ng-cancel to cancel",
+		);
+	});
+
+	test("only the time that falls on another day is dated", () => {
+		const wait: QuotaWait = { kind: "quota", resetAt: at(5, 23, 59) + 30_000, source: "estimate" };
+		expect(quotaNoticeLine(wait, "Ctrl+N", "todo-ng-cancel", at(5, 23, 0))).toBe(
+			"Todo reminder scheduled for 12-06 00:00 (account quota 429, reset estimated 23:59) · Ctrl+N or /todo-ng-cancel to cancel",
+		);
+	});
+
+	test("the status segment stays short enough to keep its place in a narrow Tern status row", () => {
+		const wait = resetAt(7, 19, 22);
+		expect(quotaStatusLine(wait, at(5, 10, 20)).length).toBeLessThanOrEqual(16);
+		process.env.OMOMP_LANG = "zh";
+		try {
+			expect(quotaStatusLine(wait, at(5, 10, 20))).toBe("待办 12-07 19:22");
+			expect(quotaNoticeLine(wait, "Ctrl+N", "todo-ng-cancel", at(5, 10, 20))).toBe(
+				"待办提醒计划于 12-07 19:22 发送（账户配额 429，将于 12-07 19:21 重置）· 按 Ctrl+N 或 /todo-ng-cancel 取消",
+			);
+		} finally {
+			process.env.OMOMP_LANG = "en";
+		}
 	});
 });

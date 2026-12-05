@@ -1,5 +1,6 @@
 import type { AgentTool, AgentToolResult, AgentToolUpdateCallback } from "@oh-my-pi/pi-agent-core";
 import type { AgentSession, ExtensionAPI, ExtensionContext, ToolDefinition, ToolRenderResultOptions } from "@oh-my-pi/pi-coding-agent";
+import type { JSXNode } from "@oh-my-pi/pi-tui";
 import { logger } from "@oh-my-pi/pi-utils";
 import { canonicalToolOrder } from "./omomp-shared/active-tools.ts";
 import { tr } from "./omomp-shared/i18n.ts";
@@ -29,8 +30,13 @@ const TOOL_FIELDS = {
 	loadMode: "essential" as const,
 	concurrency: "exclusive" as const,
 	mergeCallAndResult: true,
-	renderCall: (args: unknown) => renderTodoCall(args),
-	renderResult: (result: AgentToolResult<unknown>, options: ToolRenderResultOptions) => renderTodoResult(result, options),
+	renderCall: (args: unknown): JSXNode | undefined => renderTodoCall(args),
+	renderResult: (
+		result: AgentToolResult<TodoNgDetails>,
+		options: ToolRenderResultOptions,
+		_theme: unknown,
+		args?: unknown,
+	): JSXNode | undefined => renderTodoResult(result, options, args),
 };
 
 const ownSession = (ctx: ExtensionContext): AgentSession | undefined => sessionOf(ctx.agent.id);
