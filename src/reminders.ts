@@ -14,7 +14,7 @@ import { liveState } from "./commit.ts";
 import { errorText } from "./errors.ts";
 import { currentTimeLine, itemTimeSummary, type OvertimeView, overdueLines } from "./format.ts";
 import { readProjectConfig } from "./project-config.ts";
-import { type CutOffWait, cutOffWait, quotaDeadline, quotaNoticeLine } from "./quota-wait.ts";
+import { type CutOffWait, cutOffWait, quotaDeadline, quotaNoticeLine, quotaStatusLine } from "./quota-wait.ts";
 import { type ReminderText, type RenderedMessage, reminderChecklist } from "./reminder-checklist.ts";
 import { sessionOf } from "./session.ts";
 import {
@@ -567,7 +567,11 @@ export function registerReminders(pi: ExtensionAPI): void {
 				schedule(plan, CUT_OFF_GRACE_MS);
 				return;
 			case "quota":
-				if (ctx.hasUI) ctx.ui.setStatus(QUOTA_STATUS_KEY, quotaNoticeLine(wait, CANCEL_SHORTCUT_LABEL, CANCEL_COMMAND));
+				if (ctx.hasUI) {
+					const now = Date.now();
+					ctx.ui.setStatus(QUOTA_STATUS_KEY, quotaStatusLine(wait, now));
+					ctx.ui.notify(quotaNoticeLine(wait, CANCEL_SHORTCUT_LABEL, CANCEL_COMMAND, now), "info");
+				}
 				schedule(plan, Math.min(quotaDeadline(wait) - Date.now(), MAX_TIMER_SEGMENT_MS));
 				return;
 			default: {

@@ -124,6 +124,7 @@ describe("cut-off reminder", () => {
 		const renderers = new Map<string, MessageRenderer>();
 		const commands = new Map<string, (args: string, ctx: ExtensionContext) => Promise<void>>();
 		const statuses: StatusWrite[] = [];
+		const notices: { readonly message: string; readonly type: string | undefined }[] = [];
 		const widgets: unknown[] = [];
 		const sent: { readonly customType: string; readonly content: string; readonly details: unknown }[] = [];
 		const warnings: string[] = [];
@@ -158,7 +159,7 @@ describe("cut-off reminder", () => {
 				setStatus: (key: string, text: string | undefined) => statuses.push({ key, text }),
 				setWidget: (...args: unknown[]) => widgets.push(args),
 				getEditorText: () => "",
-				notify: () => {},
+				notify: (message: string, type?: string) => notices.push({ message, type }),
 			},
 			isIdle: () => true,
 			hasPendingMessages: () => false,
@@ -182,7 +183,7 @@ describe("cut-off reminder", () => {
 				ctx,
 			);
 		}
-		return { manager, timers, sent, warnings, renderers, commands, statuses, widgets, ctx, now };
+		return { manager, timers, sent, warnings, renderers, commands, statuses, notices, widgets, ctx, now };
 	}
 
 	function nodesIn(value: unknown): UiNode[] {
@@ -321,13 +322,18 @@ describe("cut-off reminder", () => {
 		expect(items[0]?.text).not.toContain("\t");
 	});
 
-	test("an account quota 429 puts the scheduled reminder on one status key, never a widget, and clears it when the wait ends", async () => {
-		const { timers, statuses, widgets, sent, now } = await cutOff("/tmp/todo-ng-cutoff-quota", { stop: quotaStop, ui: true });
+	test("an account quota 429 puts the send time on one status key and the full notice in one toast, never a widget, and clears the status when the wait ends", async () => {
+		const { timers, statuses, notices, widgets, sent, now } = await cutOff("/tmp/todo-ng-cutoff-quota", { stop: quotaStop, ui: true });
 		expect(widgets).toEqual([]);
 		expect(statuses).toHaveLength(1);
 		const shown = statuses[0];
-		expect(shown?.key).toBe("todo-ng.quota-reminder");
-		expect(shown?.text).toContain("Ctrl+N");
+		const sendAt = new Date(now + 360_000 + 60_000);
+		const clock = `${String(sendAt.getHours()).padStart(2, "0")}:${String(sendAt.getMinutes()).padStart(2, "0")}`;
+		expect(shown).toEqual({ key: "todo-ng.quota-reminder", text: `Todo ${clock}` });
+		expect(notices).toHaveLength(1);
+		expect(notices[0]?.type).toBe("info");
+		expect(notices[0]?.message).toStartWith(`Todo reminder scheduled for ${clock} (account quota 429, resets `);
+		expect(notices[0]?.message).toEndWith(" · Ctrl+N or /todo-ng-cancel to cancel");
 		const fireTimer = [...timers.values()][0];
 		if (fireTimer === undefined) throw new Error("Expected an armed quota timer");
 		timers.clear();
