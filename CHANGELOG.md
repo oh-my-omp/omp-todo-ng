@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-06
+
 ### Changed
 
 - In Tern the `todo` card is omp's native full card; when the plan has a goal, explanations, estimates or commits, its body carries them in a native checklist and kv. In the terminal the card starts with a head row (status, `Todo`, call summary) and folds by expand state ([#143](https://github.com/oh-my-omp/omp-todo-ng/issues/143)).
