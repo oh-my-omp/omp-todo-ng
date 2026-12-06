@@ -349,6 +349,7 @@ describe("planning injection granularity, deduplication and recovery", () => {
 			preparation: {
 				messagesToSummarize: [],
 				turnPrefixMessages: [],
+				recentMessages: [],
 				fileOps: { read: new Set(), edited: new Set(), written: new Set() },
 			},
 		});

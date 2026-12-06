@@ -6,6 +6,7 @@
 
 ### Changed
 
+- Updated the shared copy of `compact-handoff.ts` to oh-my-omp/shared@36a78f2.
 - In Tern the `todo` card is omp's native full card; when the plan has a goal, explanations, estimates or commits, its body carries them in a native checklist and kv. In the terminal the card starts with a head row (status, `Todo`, call summary) and folds by expand state ([#143](https://github.com/oh-my-omp/omp-todo-ng/issues/143)).
 - Todo reminders and overtime warnings render as the host's todo-reminder notice, a `checklist mode="reminder"` natively and the warning box in a terminal: the reminder lists the open items under the note `reminder attempt/max`, the overtime warning the overdue item with its estimate, time spent and overdue time, in the omomp language, instead of a header-only card and the raw `<system-reminder>` text. HUD titles and phase names pass through the same text sanitizing as the rest of the plugin's output ([#143](https://github.com/oh-my-omp/omp-todo-ng/issues/143)).
 - The quota-429 wait shows its send time in the status bar under one key written only by the wait and cleared when it ends or is cancelled, instead of a line above the editor ([#143](https://github.com/oh-my-omp/omp-todo-ng/issues/143)).
