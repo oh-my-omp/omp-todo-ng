@@ -137,20 +137,45 @@ describe("omompTool registration and empty-argument normalization", () => {
 				add: [{ title: "", detail: "d", minutes: 5 }],
 			}),
 		).rejects.toThrow("Validation failed");
-		await expect(
-			call({
-				done_id: "t1",
-				commit: { message: "   ", paths: ["a.txt"] },
-			}),
-		).rejects.toThrow("Validation failed");
+		const blankCommitMessage = await call({
+			done_id: "t1",
+			commit: { message: "   ", paths: ["a.txt"] },
+		});
+		expect(blankCommitMessage.isError).toBe(true);
+		expect(textOf(blankCommitMessage)).toContain("Validation failed");
 
-		const viewPlusMutation = await call({ view: "all", start_id: "t1" });
+		const viewPlusMutation = await call({ view: "Phase 1", start_id: "t1" });
 		expect(viewPlusMutation.isError).toBe(true);
 		expect(textOf(viewPlusMutation)).toContain("Cannot combine view with todo updates");
 
 		const commitWithoutDone = await call({ commit: { message: "orphan" } });
 		expect(commitWithoutDone.isError).toBe(true);
 		expect(textOf(commitWithoutDone)).toContain("commit is only valid with done_id");
+	});
+
+	test("accepts strict-schema placeholders on mutations: drop_ids: [''], blank commit without done_id, and default view", async () => {
+		const { call, session } = createRegisteredHarness();
+		const created = await call({
+			goal: { title: "Strict schema", summary: "Verify placeholders", acceptance: "Todo succeeds" },
+			add: [{ phase: "Build", title: "Implement step", detail: "Do work", minutes: 10 }],
+			start_id: "",
+			done_id: "",
+			commit: { message: "", paths: ["."] },
+			drop_ids: [""],
+			view: "current",
+		});
+		expect(created.isError).toBeUndefined();
+		expect(session.getTodoPhases()[0]?.tasks[0]?.status).toBe("in_progress");
+
+		const updated = await call({
+			add: [{ phase: "Build", title: "Verify step", detail: "Verify work", minutes: 5 }],
+			done_id: "",
+			commit: { message: "   ", paths: [""] },
+			drop_ids: ["  "],
+			view: "all",
+		});
+		expect(updated.isError).toBeUndefined();
+		expect(session.getTodoPhases()[0]?.tasks).toHaveLength(2);
 	});
 
 	test("planning edit-gate preview accepts empty optional fields and rejects empty array elements", async () => {
@@ -185,7 +210,7 @@ describe("omompTool registration and empty-argument normalization", () => {
 		await emitToolCall("todo", {
 			goal: { title: "g", summary: "m", acceptance: "d" },
 			add: [{ phase: "P", title: "Step", detail: "Do step", minutes: 5 }],
-			drop_ids: [""],
+			drop_ids: ["t1", ""],
 		});
 		expect((await emitToolCall("edit", { path: "a.ts" }))?.block).toBe(true);
 	});

@@ -25,7 +25,9 @@ export const estimateParamSchema = z.object({
 });
 
 export const commitParamSchema = z.object({
-	message: nonEmptyText.describe("Commit message: first line is the subject, later lines the body; Model: trailers are appended"),
+	message: nonEmptyText
+		.optional()
+		.describe("Required when committing: first line is the subject, later lines the body; Model: trailers are appended"),
 	paths: z
 		.array(nonEmptyText)
 		.min(1)
@@ -63,13 +65,14 @@ export type GoalParam = z.infer<typeof goalParamSchema>;
 export type AddItemParam = z.infer<typeof addItemParamSchema>;
 export type ExplainParam = z.infer<typeof explainParamSchema>;
 export type EstimateParam = z.infer<typeof estimateParamSchema>;
-export type TodoParams = z.infer<typeof parametersSchema>;
+export type ValidatedCommitParam = { readonly message: string; readonly paths?: readonly string[] };
+export type TodoParams = Omit<z.infer<typeof parametersSchema>, "commit"> & { readonly commit?: ValidatedCommitParam };
 
 export type TodoCommitClause = { readonly scope: CommitScope; readonly message: string };
 
-export function commitClauseOf(commit: z.infer<typeof commitParamSchema>): TodoCommitClause {
+export function commitClauseOf(commit: ValidatedCommitParam): TodoCommitClause {
 	return {
-		scope: commit.paths === undefined ? { kind: "all" } : { kind: "paths", files: commit.paths },
+		scope: commit.paths === undefined ? { kind: "all" } : { kind: "paths", files: [...commit.paths] },
 		message: commit.message,
 	};
 }
@@ -98,22 +101,37 @@ export function hasTodoMutation(params: TodoParams): boolean {
 }
 
 const strictParametersSchema = parametersSchema.strict();
+const REDUNDANT_MUTATION_VIEWS = new Set(["all", "current"]);
 
 export function parseTodoParams(raw: unknown): ParsedTodoParams {
 	const parsed = strictParametersSchema.safeParse(raw);
 	if (!parsed.success) {
 		return { kind: "invalid", message: `Invalid todo arguments: ${formatIssues(parsed.error)}` };
 	}
-	if (parsed.data.commit !== undefined && parsed.data.done_id === undefined) {
-		return { kind: "invalid", message: "commit is only valid with done_id: it is the commit that completion owes" };
+	const data = parsed.data;
+	let commit: ValidatedCommitParam | undefined;
+	if (data.commit !== undefined) {
+		if (data.commit.message === undefined) {
+			if (data.done_id !== undefined) {
+				return { kind: "invalid", message: "Validation failed: commit.message is required when committing" };
+			}
+		} else if (data.done_id === undefined) {
+			return { kind: "invalid", message: "commit is only valid with done_id: it is the commit that completion owes" };
+		} else {
+			commit = { message: data.commit.message, ...(data.commit.paths === undefined ? {} : { paths: data.commit.paths }) };
+		}
 	}
-	if (parsed.data.view !== undefined && hasTodoMutation(parsed.data)) {
+	const base: TodoParams = { ...data, commit };
+	if (base.view !== undefined && hasTodoMutation(base)) {
+		if (REDUNDANT_MUTATION_VIEWS.has(base.view.toLowerCase())) {
+			return { kind: "ok", params: { ...base, view: undefined } };
+		}
 		return {
 			kind: "invalid",
 			message: "Cannot combine view with todo updates (call todo({}) or todo({ view }) alone to inspect)",
 		};
 	}
-	return { kind: "ok", params: parsed.data };
+	return { kind: "ok", params: base };
 }
 
 export type TodoCallPreview = {

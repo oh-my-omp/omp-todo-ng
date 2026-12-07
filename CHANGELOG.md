@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `todo` now tolerates strict-schema placeholders on mutations: all-blank string arrays (`drop_ids: [""]`, `commit.paths: [""]`) via synced `omomp-shared/tool-entry.ts`, placeholder `commit` objects with blank `message` when `done_id` is absent, and default `view` values (`"all"`, `"current"`) alongside mutations; mixed empty elements, blank `commit.message` with `done_id`, orphan commits with a non-empty `message`, and phase-specific `view` combined with mutations still fail validation.
+
 ## [0.4.5] - 2026-12-07
 
 ### Changed
