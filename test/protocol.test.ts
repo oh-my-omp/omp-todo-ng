@@ -34,7 +34,10 @@ describe("Todo parameter schema", () => {
 		expect(parseTodoParams({}).kind).toBe("ok");
 		expect(parseTodoParams({ view: "all" }).kind).toBe("ok");
 		expect(parseTodoParams({ view: "current" }).kind).toBe("ok");
-		expect(parseTodoParams({ view: "all", done_id: "t1" }).kind).toBe("invalid");
+		const defaultViewMutation = parseTodoParams({ view: "all", done_id: "t1" });
+		expect(defaultViewMutation.kind).toBe("ok");
+		if (defaultViewMutation.kind === "ok") expect(defaultViewMutation.params.view).toBeUndefined();
+		expect(parseTodoParams({ view: "Phase 1", done_id: "t1" }).kind).toBe("invalid");
 		expect(parseTodoParams("not an object").kind).toBe("invalid");
 		expect(parseTodoParams(null).kind).toBe("invalid");
 	});
