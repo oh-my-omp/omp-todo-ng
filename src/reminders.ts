@@ -638,6 +638,7 @@ export function registerReminders(pi: ExtensionAPI): void {
 		if (message.role === "toolResult" && !message.isError) latch = LATCH_OPEN;
 	});
 
+	// CACHE-PREFIX-EXEMPT(context-mutation): rewrites host todo reminders from the branch facts at each reminder's own entry and timestamp, so a persisted reminder renders the same bytes every request
 	pi.on("context", (event, ctx) => {
 		try {
 			const project = readProjectConfig({ warn: () => {} }, ctx.cwd);

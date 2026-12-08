@@ -368,7 +368,7 @@ describe("planning injection granularity, deduplication and recovery", () => {
 		expect(branchOnly.activeHandoffs.find((h) => h.pluginId === "omp-todo-ng")?.claim).toContain("2 phases, 3 items");
 	});
 
-	test("surfaces overdue active items once mid-turn and on every prompt until resolved, respecting effects.overtime", async () => {
+	test("surfaces overdue active items once mid-turn, re-sends them on later prompts only when the view changed, until resolved, respecting effects.overtime", async () => {
 		setSystemTime(t0);
 		const { afterTool, emit, prompt, persistPromptMessage, persistAdditionalContext, session } = gate();
 		await runPersisted(session, multi);
@@ -382,11 +382,14 @@ describe("planning injection granularity, deduplication and recovery", () => {
 		persistAdditionalContext(midTurn);
 
 		expect(await afterTool("bash")).toBeUndefined();
+		expect(await prompt()).toBeUndefined();
 
+		setSystemTime(t0 + 32 * 60_000);
 		const nextTurn = await prompt();
 		expect(nextTurn?.message.content).toContain("Overdue active item(s) (1):");
 		persistPromptMessage(nextTurn);
 
+		setSystemTime(t0 + 33 * 60_000);
 		const followingTurn = await prompt();
 		expect(followingTurn?.message.content).toContain("Overdue active item(s) (1):");
 		persistPromptMessage(followingTurn);

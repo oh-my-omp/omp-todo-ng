@@ -1,5 +1,6 @@
 import type { AgentSession, ExtensionAPI, ExtensionContext, SessionManager, ToolCallEventResult } from "@oh-my-pi/pi-coding-agent";
 import { defineStatefulHarnessHandoff, registerCompactHandoff } from "../omomp-shared/compact-handoff.ts";
+import { createDeltaStream } from "../omomp-shared/context-delta.ts";
 import { type BranchFacts, branchFacts, foldBranch } from "./branch.ts";
 import { liveState } from "./commit.ts";
 import { errorText } from "./errors.ts";
@@ -20,8 +21,6 @@ import {
 import { previewTodo } from "./tool.ts";
 
 export const PLANNING_SOURCE = "omp-todo-ng/planning";
-
-const SUPERSEDE_LINE = `This reminder supersedes every earlier reminder from ${PLANNING_SOURCE}; only this one applies.`;
 
 const INIT_REMINDER =
 	"Todo is empty. Work phase (this request changes files, config, git or external state): before the first change, call todo with goal ({ title, summary, acceptance }) and add ([{ phase, title, detail, minutes }]) for every step. Estimate each item in positive integer minutes (<= leafMaxMinutes, default 60). edit is blocked until todo succeeds and the list has items. Non-work phase (discussion, investigation, explanation, answering questions): no todo.";
@@ -77,13 +76,11 @@ function ownSession(ctx: ExtensionContext): AgentSession {
 	return session;
 }
 
-function deliver(session: AgentSession, delivered: string | null, reminder: Reminder): string {
+function recordDelivery(session: AgentSession, reminder: Reminder): void {
 	session.sessionManager.appendCustomEntry(PLANNING_DELIVERY_TYPE, {
 		key: reminder.key,
 		...(reminder.overdue.length > 0 ? { overdue: reminder.overdue } : {}),
 	});
-	const supersede = delivered === null ? "" : `${SUPERSEDE_LINE}\n\n`;
-	return `<system-reminder source="${PLANNING_SOURCE}">\n${supersede}${reminder.body}\n</system-reminder>`;
 }
 
 type Moment = {
@@ -155,6 +152,7 @@ function listReminder({ now, facts, state, key, overtime, overdue }: Moment): Re
 }
 
 export function registerPlanning(pi: ExtensionAPI): void {
+	const deltas = createDeltaStream(PLANNING_SOURCE);
 	let batch: string | undefined;
 	let batchOverdue: readonly string[] | undefined;
 	const pending = new WeakMap<SessionManager, TodoNgState>();
@@ -175,14 +173,8 @@ export function registerPlanning(pi: ExtensionAPI): void {
 					? undefined
 					: listReminder(moment);
 			if (reminder === undefined) return;
-			return {
-				message: {
-					customType: PLANNING_SOURCE,
-					content: deliver(session, planning.delivered, reminder),
-					display: false as const,
-					attribution: "agent" as const,
-				},
-			};
+			recordDelivery(session, reminder);
+			return deltas.atPrompt(ctx, { kind: "text", body: reminder.body });
 		} catch (error) {
 			pi.logger.warn("todo-ng user-message reminder failed", { error: errorText(error) });
 		}
@@ -250,13 +242,15 @@ export function registerPlanning(pi: ExtensionAPI): void {
 			if (reminder === undefined) return undefined;
 			batch = reminder.key;
 			batchOverdue = reminder.overdue;
-			return { additionalContext: deliver(session, planning.delivered, reminder) };
+			recordDelivery(session, reminder);
+			return deltas.afterTools(ctx, { kind: "text", body: reminder.body });
 		} catch (error) {
 			pi.logger.warn("todo-ng todo snapshot reminder failed", { error: errorText(error) });
 		}
 	});
 	pi.on("turn_start", (_event, ctx) => {
 		settled(ctx);
+		deltas.turnStarted();
 		batch = undefined;
 		batchOverdue = undefined;
 	});
