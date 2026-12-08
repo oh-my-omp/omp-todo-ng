@@ -1,0 +1,11 @@
+{
+	"covers": [
+		{
+			"file": "src/reminders.ts",
+			"rule": "context-mutation",
+			"reason": "rewrites host todo reminders from the branch facts at each reminder's own entry and timestamp, so a persisted reminder renders the same bytes every request",
+			"sharedSuite": "test/harness-exempt-e2e.test.ts",
+			"case": "omp-todo-more: the rewritten eager todo prelude stays byte-identical across turns"
+		}
+	]
+}
