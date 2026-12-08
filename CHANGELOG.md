@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.8] - 2026-12-08
+
 ### Changed
 
 - Migrated planning reminders to `createDeltaStream` for append-only cache-prefix stability, documented the `CACHE-PREFIX-EXEMPT` eager-prelude marker, and added `cache-prefix-exempt-e2e.json` coverage mapping.
