@@ -44,6 +44,13 @@ function noOpenItems(state: TodoNgState): string | undefined {
 	}
 }
 
+const LOCAL_URL = /^local:\/\//i;
+
+function writesOnlyLocalUrls(session: AgentSession, input: unknown): boolean {
+	const targets = session.getToolByName("edit")?.approvalCacheTargets?.(input);
+	return targets !== undefined && targets.length > 0 && targets.every((target) => LOCAL_URL.test(target));
+}
+
 const COMPACT_PREAMBLE =
 	"Discussion, investigation, explanation and questions add no items. Check that this todo matches your current plan and latest user instructions. Batch updates (goal, add, explain, estimate, start_id, done_id, drop_ids) in one todo call wherever they disagree; do not omit or narrow work. Budgets are forecasts, not permission to reduce scope or quality.";
 
@@ -210,7 +217,8 @@ export function registerPlanning(pi: ExtensionAPI): void {
 					}
 					const session = ownSession(ctx);
 					const reason = noOpenItems(pending.get(session.sessionManager) ?? liveState(session));
-					return reason === undefined ? undefined : { block: true, reason };
+					if (reason === undefined || writesOnlyLocalUrls(session, event.input)) return undefined;
+					return { block: true, reason };
 				}
 				default:
 					return undefined;
