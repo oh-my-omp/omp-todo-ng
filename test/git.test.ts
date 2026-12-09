@@ -9,6 +9,7 @@ import { MAIN_AGENT_ID } from "@oh-my-pi/pi-coding-agent/registry/agent-registry
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { foldBranch } from "../src/branch.ts";
 import type { TodoSession } from "../src/commit.ts";
+import { repositoryRoot, worktreeScope } from "../src/git.ts";
 import type { ModelRef } from "../src/models.ts";
 import { type CommitRecord, type TodoNgSnapshot, toSnapshot } from "../src/state.ts";
 import type { ParentCwd, TodoNgDetails } from "../src/tool.ts";
@@ -637,6 +638,41 @@ describe("a subagent's completion in its parent's worktree", () => {
 		expect(await git(isolated, "log", "-1", "--format=%s")).toBe("Implement the change");
 		expect(await git(parent, "log", "-1", "--format=%s", "main")).toBe("initial");
 		expect(await git(parent, "status", "--porcelain")).toBe("?? foreign.txt");
+	});
+});
+
+describe("the repository of a session directory", () => {
+	test("a subdirectory shares its checkout's root while a linked worktree and a plain directory do not", async () => {
+		const main = await realpath(await repository({ "sub/keep.txt": "x\n" }));
+		const linked = await realpath(await mkdtemp(join(tmpdir(), "todo-ng-linked-")));
+		created.push(linked);
+		await rm(linked, { recursive: true, force: true });
+		await git(main, "worktree", "add", "-q", "-b", "child", linked);
+		const plain = await realpath(await mkdtemp(join(tmpdir(), "todo-ng-plain-")));
+		created.push(plain);
+		for (let round = 0; round < 2; round++) {
+			expect([repositoryRoot(main), repositoryRoot(join(main, "sub")), repositoryRoot(linked), repositoryRoot(plain)]).toEqual([
+				main,
+				main,
+				linked,
+				null,
+			]);
+			expect(worktreeScope(join(main, "sub"), undefined)).toEqual({ kind: "main" });
+			expect(worktreeScope(join(main, "sub"), main)).toEqual({ kind: "shared", root: main });
+			expect(worktreeScope(linked, main)).toEqual({ kind: "isolated" });
+			expect(worktreeScope(plain, plain)).toEqual({ kind: "isolated" });
+		}
+	});
+
+	test("a repository created or removed after a lookup is seen at the next one", async () => {
+		const dir = await realpath(await mkdtemp(join(tmpdir(), "todo-ng-became-")));
+		created.push(dir);
+		expect(repositoryRoot(dir)).toBeNull();
+		await git(dir, "init", "-q");
+		expect(repositoryRoot(dir)).toBe(dir);
+		expect(repositoryRoot(dir)).toBe(dir);
+		await rm(join(dir, ".git"), { recursive: true, force: true });
+		expect(repositoryRoot(dir)).toBeNull();
 	});
 });
 
