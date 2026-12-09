@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `edit` calls whose every target is a `local://` session file are no longer blocked by the planning gate while the todo list is empty or its round is closed, so a subagent can revise a `local://` report without opening a todo round or rewriting it with `write`. Edits that touch a workspace file, alone or batched with `local://` files, and edits under an invalid `.omp/todo-ng.json` stay blocked ([#157](https://github.com/oh-my-omp/omp-todo-ng/issues/157)).
+
 ## [0.4.8] - 2026-12-08
 
 ### Changed

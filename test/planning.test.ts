@@ -4,8 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext, ToolCallEventResult } from "@oh-my-pi/pi-coding-agent";
 import { AgentSession } from "@oh-my-pi/pi-coding-agent";
+import { EditTool } from "@oh-my-pi/pi-coding-agent/edit";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
 import { getSharedCompactCoordinator } from "../omomp-shared/compact-handoff.ts";
 import { saveTodoEdit } from "../src/edit.ts";
 import { formatClock, formatDateTime } from "../src/format.ts";
@@ -53,7 +55,8 @@ function gate(cwd = "/tmp/todo-ng-planning-tests") {
 	} as unknown as ExtensionAPI;
 	registerPlanning(pi);
 	const manager = SessionManager.inMemory("/tmp/todo-ng-planning-tests");
-	const session = hostSession(manager);
+	const edit = new EditTool({ cwd } as unknown as ToolSession, "sloppy");
+	const session = { ...hostSession(manager), getToolByName: (name: string) => (name === "edit" ? edit : undefined) };
 	const agentId = `planning-gate-${crypto.randomUUID()}`;
 	const ref = AgentRegistry.global().register({
 		id: agentId,
@@ -93,6 +96,13 @@ function gate(cwd = "/tmp/todo-ng-planning-tests") {
 	};
 	return { call, emit, prompt, afterTool, persistPromptMessage, persistAdditionalContext, session, manager };
 }
+
+function sloppyEdit(...paths: string[]): { input: string } {
+	return { input: paths.map((path) => `*** Edit File: ${path}\n*** Find\nold\n*** Replace\nnew\n`).join("") };
+}
+
+const INIT_BLOCK = "Todo is empty.";
+const CLOSED_BLOCK = "Every item of this todo round is completed or abandoned";
 
 describe("planning gate", () => {
 	test("blocks edit while the list is empty", async () => {
@@ -163,6 +173,40 @@ describe("planning gate", () => {
 	test("lets edit through on an empty list when the project config sets effects.editGate false", async () => {
 		const { call } = gate(projectDir(JSON.stringify({ effects: { editGate: false } })));
 		expect(await call("edit", { input: "x" })).toBeUndefined();
+	});
+
+	test("lets an edit of only local:// files through while the list is empty", async () => {
+		const { call } = gate();
+		expect(await call("edit", sloppyEdit("local://rv14i-NB2Exports.md"))).toBeUndefined();
+		expect(await call("edit", sloppyEdit("local://rv14i-post.md", "LOCAL://notes/b.md", "local:/c.md"))).toBeUndefined();
+	});
+
+	test("lets an edit of only local:// files through once every item is closed", async () => {
+		const { call, session } = gate();
+		await runPersisted(session, valid);
+		await runPersisted(session, { drop_ids: ["t1"] });
+		expect(await call("edit", sloppyEdit("local://rv14i-post.md"))).toBeUndefined();
+	});
+
+	test.each([
+		["workspace file", sloppyEdit("src/a.ts")],
+		["local:// file batched with a workspace file", sloppyEdit("local://rv14i-post.md", "src/a.ts")],
+		["workspace file batched before a local:// file", sloppyEdit("README.md", "local://rv14i-post.md")],
+		["workspace path spelled like a local:// file", sloppyEdit("notes/local:x.md")],
+	])("still blocks an edit of a %s on an empty list and after a closed round", async (_name, input) => {
+		const { call, session } = gate();
+		expect((await call("edit", input))?.reason).toStartWith(INIT_BLOCK);
+		await runPersisted(session, valid);
+		await runPersisted(session, { drop_ids: ["t1"] });
+		expect((await call("edit", input))?.reason).toStartWith(CLOSED_BLOCK);
+	});
+
+	test("blocks an edit of only local:// files while the project config is invalid", async () => {
+		const cwd = projectDir("{ not json");
+		const { call } = gate(cwd);
+		const result = await call("edit", sloppyEdit("local://rv14i-post.md"));
+		expect(result?.block).toBe(true);
+		expect(result?.reason).toContain(`Project config ${join(cwd, ".omp", "todo-ng.json")} is invalid: is not valid JSON`);
 	});
 
 	test("blocks edit with the file and the reason while the project config is invalid, even with open items", async () => {
