@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:test";
 import { chmod, mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -149,6 +149,58 @@ describe("project config values", () => {
 		const file = await writeConfig(root, {});
 		await chmod(file, 0o000);
 		expect(invalidOf(readProjectConfig(logger, root)).reason).toContain("cannot be read");
+	});
+});
+
+describe("a project config read before", () => {
+	const roots = { edited: "", removed: "", invalid: "", first: "", second: "" };
+	const effectsOf = (state: ProjectConfigState) => (state.kind === "ok" ? state.config.effects : state);
+
+	beforeAll(async () => {
+		for (const name of Object.keys(roots) as (keyof typeof roots)[]) {
+			roots[name] = await scratch(`todo-ng-config-${name}-`);
+			await Bun.$`git -C ${roots[name]} init -q`.quiet();
+		}
+		for (const name of ["edited", "removed", "invalid", "first"] as const) await writeConfig(roots[name], '{"effects":{"cutOff":false}}');
+		await writeConfig(roots.second, { effects: { overtime: false } });
+		setSystemTime(new Date(Date.now() + 3_000));
+	});
+	afterAll(() => {
+		setSystemTime();
+	});
+
+	test("an in-place edit of the same size applies at the next call", async () => {
+		expect(effectsOf(readProjectConfig(logger, roots.edited))).toMatchObject({ cutOff: false });
+		expect(effectsOf(readProjectConfig(logger, roots.edited))).toMatchObject({ cutOff: false });
+		await Bun.write(join(roots.edited, ".omp", "todo-ng.json"), '{"effects":{"cutOff":true }}');
+		expect(effectsOf(readProjectConfig(logger, roots.edited))).toMatchObject({ cutOff: true });
+	});
+
+	test("a removed file falls back to the defaults, and a new one applies, at the next call", async () => {
+		expect(effectsOf(readProjectConfig(logger, roots.removed))).toMatchObject({ cutOff: false });
+		await rm(join(roots.removed, ".omp", "todo-ng.json"));
+		expect(readProjectConfig(logger, roots.removed)).toEqual({ kind: "ok", config: DEFAULT_PROJECT_CONFIG });
+		await writeConfig(roots.removed, { effects: { editGate: false } });
+		expect(effectsOf(readProjectConfig(logger, roots.removed))).toEqual({ editGate: false, commit: true, overtime: true, cutOff: true });
+	});
+
+	test("a file turned invalid is refused with a warning at the next call", async () => {
+		expect(effectsOf(readProjectConfig(logger, roots.invalid))).toMatchObject({ cutOff: false });
+		const file = await writeConfig(roots.invalid, "{ broken");
+		warnings.length = 0;
+		const state = invalidOf(readProjectConfig(logger, roots.invalid));
+		expect(state.path).toBe(file);
+		expect(state.reason).toContain("is not valid JSON");
+		expect(warnings).toEqual(["todo-ng project config is invalid"]);
+	});
+
+	test("each session directory reads its own repository's file", async () => {
+		await mkdir(join(roots.first, "pkg"), { recursive: true });
+		for (let round = 0; round < 2; round++) {
+			expect(effectsOf(readProjectConfig(logger, roots.first))).toEqual({ editGate: true, commit: true, overtime: true, cutOff: false });
+			expect(effectsOf(readProjectConfig(logger, join(roots.first, "pkg")))).toMatchObject({ cutOff: false });
+			expect(effectsOf(readProjectConfig(logger, roots.second))).toEqual({ editGate: true, commit: true, overtime: false, cutOff: true });
+		}
 	});
 });
 

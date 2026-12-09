@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { commitSelection } from "@oh-my-pi/pi-coding-agent/commit/selective/apply";
@@ -72,8 +73,25 @@ export async function workState(cwd: string, artifactsDir: string | null, agent:
 	return draft.selection().length > 0 ? { kind: "own", root: draft.root } : { kind: "foreign", root: draft.root };
 }
 
+type KnownRoot = { readonly root: string; readonly gitEntry: string };
+
+const knownRoots = new Map<string, KnownRoot>();
+
+function discoverRoot(cwd: string): KnownRoot | null {
+	try {
+		const info = vcs.gitInfo(cwd);
+		return info === null ? null : { root: info.repoRoot, gitEntry: info.gitEntryPath };
+	} catch {
+		return null;
+	}
+}
+
 export function repositoryRoot(cwd: string): string | null {
-	return repositoryAt(cwd)?.info().repoRoot ?? null;
+	const known = knownRoots.get(cwd);
+	if (known !== undefined && existsSync(known.gitEntry)) return known.root;
+	const found = discoverRoot(cwd);
+	if (found !== null) knownRoots.set(cwd, found);
+	return found?.root ?? null;
 }
 
 export type WorktreeScope = { readonly kind: "main" } | { readonly kind: "isolated" } | { readonly kind: "shared"; readonly root: string };

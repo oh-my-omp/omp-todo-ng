@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { type BigIntStats, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { z } from "@oh-my-pi/omptype/zod";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
@@ -136,8 +136,30 @@ function loadProjectConfig(file: string): ProjectConfigState {
 	return { kind: "ok", config: parsed.data };
 }
 
+const SETTLED_NS = 2_000_000_000n;
+
+type LoadedConfig = { readonly stamp: string; readonly state: ProjectConfigState };
+
+const loadedConfigs = new Map<string, LoadedConfig>();
+
+function cachedProjectConfig(file: string): ProjectConfigState {
+	let stats: BigIntStats;
+	try {
+		stats = statSync(file, { bigint: true });
+	} catch (error) {
+		return isAbsent(error) ? DEFAULT_PROJECT : loadProjectConfig(file);
+	}
+	const stamp = `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeNs}:${stats.ctimeNs}`;
+	const loaded = loadedConfigs.get(file);
+	if (loaded?.stamp === stamp) return loaded.state;
+	const state = loadProjectConfig(file);
+	const settledBefore = BigInt(Date.now()) * 1_000_000n - SETTLED_NS;
+	if (stats.ctimeNs < settledBefore && stats.mtimeNs < settledBefore) loadedConfigs.set(file, { stamp, state });
+	return state;
+}
+
 export function readProjectConfig(logger: Pick<ExtensionAPI["logger"], "warn">, cwd: string): ProjectConfigState {
-	const state = loadProjectConfig(projectConfigPath(cwd));
+	const state = cachedProjectConfig(projectConfigPath(cwd));
 	if (state.kind === "invalid") logger.warn("todo-ng project config is invalid", { path: state.path, reason: state.reason });
 	return state;
 }
