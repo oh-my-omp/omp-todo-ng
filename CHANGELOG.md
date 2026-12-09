@@ -11,6 +11,7 @@
 ### Fixed
 
 - `edit` calls whose every target is a `local://` session file are no longer blocked by the planning gate while the todo list is empty or its round is closed, so a subagent can revise a `local://` report without opening a todo round or rewriting it with `write`. Edits that touch a workspace file, alone or batched with `local://` files, and edits under an invalid `.omp/todo-ng.json` stay blocked ([#157](https://github.com/oh-my-omp/omp-todo-ng/issues/157)).
+- The `todo` and `edit` hooks, the per-request reminder rewrite, subagent model calls, overtime and cut-off checks no longer open the git repository and re-read `.omp/todo-ng.json` on the main thread at every call: the git root found for a session directory is reused until its `.git` entry disappears, and the project config is parsed again only after the file changes. omp had logged 357–667 ms `ui.loop-blocked` main-thread stalls in `repositoryAt` / `projectConfigPath` on these paths. Config edits, removals and new files still apply at the next call ([#156](https://github.com/oh-my-omp/omp-todo-ng/issues/156)).
 
 ## [0.4.8] - 2026-12-08
 
