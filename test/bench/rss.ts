@@ -2,8 +2,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import { startScriptedProvider } from "../scripted-provider.ts";
 import { fillBranch } from "../ui-fixture.ts";
-import { SCRIPT_MODEL, startMockProvider } from "./mock-provider.ts";
+
+const SCRIPT_MODEL = "script";
 
 const args = new Map<string, string>();
 for (let i = 2; i < Bun.argv.length; i += 2) args.set(Bun.argv[i] ?? "", Bun.argv[i + 1] ?? "");
@@ -20,7 +22,7 @@ const sessionDir = path.join(root, "sessions");
 const cwd = path.join(root, "work");
 for (const dir of [agentDir, sessionDir, cwd, path.join(root, "tmp")]) mkdirSync(dir, { recursive: true });
 
-const provider = startMockProvider(path.join(root, "requests.jsonl"));
+const provider = startScriptedProvider({});
 try {
 	const model = {
 		id: SCRIPT_MODEL,
@@ -38,7 +40,7 @@ try {
 		Bun.YAML.stringify({
 			providers: {
 				mock: {
-					baseUrl: `http://127.0.0.1:${provider.port}/v1`,
+					baseUrl: provider.baseUrl,
 					api: "openai-completions",
 					auth: "none",
 					authHeader: false,
