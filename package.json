@@ -33,7 +33,9 @@
 		}
 	},
 	"scripts": {
-		"check": "biome check . && tsc --noEmit",
+		"typecheck": "tsc --noEmit",
+		"lint": "biome check .",
+		"check": "bun run lint && bun run typecheck",
 		"test": "bun test",
 		"format": "biome check --write ."
 	},
