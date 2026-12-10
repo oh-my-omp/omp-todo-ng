@@ -1,14 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import "@oh-my-pi/pi-coding-agent/ui/tools/index";
-import { printRows } from "@oh-my-pi/pi-coding-agent/ui/print-rows";
-import type { ToolResult, ToolView, ToolViewState } from "@oh-my-pi/pi-coding-agent/ui/tools/contract";
-import { type LegacyTerm, legacyPresenter } from "@oh-my-pi/pi-coding-agent/ui/tools/legacy";
-import { toolPresenter } from "@oh-my-pi/pi-coding-agent/ui/tools/registry";
-import { resolveChildren, setNativeRenderingForTest, type UiKind, type UiNode } from "@oh-my-pi/pi-tui";
+import type { AgentToolResult } from "@oh-my-pi/pi-agent-core";
+import type { ToolRenderResultOptions } from "@oh-my-pi/pi-coding-agent";
+import { type JSXNode, resolveChildren, setNativeRenderingForTest, type UiKind, type UiNode } from "@oh-my-pi/pi-tui";
 import { stripEscapes } from "@oh-my-pi/pi-tui/text/ansi";
 import { TODO_TOOL_DEFINITION } from "../index.ts";
 import type { TodoNgSnapshot } from "../src/state.ts";
 import type { TodoNgDetails } from "../src/tool.ts";
+import { paintRows } from "./paint.ts";
 
 const PREVIEW_MARKER = "Preview only — not committed.";
 
@@ -51,7 +49,7 @@ const snapshot: TodoNgSnapshot = {
 	],
 };
 
-const result: ToolResult<TodoNgDetails> = {
+const result: AgentToolResult<TodoNgDetails> = {
 	content: [{ type: "text", text: "Todo list initialized." }],
 	details: {
 		op: "init",
@@ -71,15 +69,21 @@ const result: ToolResult<TodoNgDetails> = {
 	},
 };
 
-const streaming: ToolViewState = { expanded: false, isPartial: true, argsComplete: false, executionStarted: false };
-const settled: ToolViewState = { expanded: false, isPartial: false, argsComplete: true, executionStarted: true };
+const settled: ToolRenderResultOptions = { expanded: false, isPartial: false };
+const expanded: ToolRenderResultOptions = { expanded: true, isPartial: false };
 
-const hostTodo = toolPresenter("todo");
-if (hostTodo === undefined) throw new Error("Expected the host todo presenter to be registered");
-const presenter = legacyPresenter(TODO_TOOL_DEFINITION, hostTodo);
+function drawResult(drawn: AgentToolResult<TodoNgDetails>, options: ToolRenderResultOptions, args: unknown): JSXNode | undefined {
+	return TODO_TOOL_DEFINITION.renderResult(drawn, options, undefined, args);
+}
 
 function nodesIn(value: unknown): UiNode[] {
 	return resolveChildren(value)().flatMap((node) => [node, ...nodesIn(node.children())]);
+}
+
+function rootOf(view: JSXNode | undefined): UiNode {
+	const [root] = resolveChildren(view)();
+	if (root === undefined) throw new Error("Expected the hooks to draw a node");
+	return root;
 }
 
 function isKind<K extends UiKind>(node: UiNode, kind: K): node is UiNode<K> {
@@ -90,16 +94,16 @@ function ofKind<K extends UiKind>(value: unknown, kind: K): UiNode<K>[] {
 	return nodesIn(value).filter((node): node is UiNode<K> => isKind(node, kind));
 }
 
-function withRole(view: ToolView | undefined, role: string): UiNode[] {
-	return nodesIn(view?.body).filter((node) => node.props().role === role);
+function withRole(value: unknown, role: string): UiNode[] {
+	return nodesIn(value).filter((node) => node.props().role === role);
 }
 
-function itemTexts(view: ToolView | undefined): unknown[] {
-	return ofKind(view?.body, "checklist").flatMap((node) => node.props().phases.flatMap((phase) => phase.items.map((item) => item.text)));
+function itemTexts(view: JSXNode | undefined): unknown[] {
+	return ofKind(view, "checklist").flatMap((node) => node.props().phases.flatMap((phase) => phase.items.map((item) => item.text)));
 }
 
-function painted(view: ToolView | undefined): string[] {
-	return printRows(() => view?.body, 100);
+function painted(view: JSXNode | undefined): string[] {
+	return paintRows(() => view, 100);
 }
 
 const count = (values: readonly string[], needle: string): number => values.filter((value) => value.includes(needle)).length;
@@ -110,7 +114,7 @@ type HeadShape = {
 	readonly summary: unknown;
 };
 
-function headOf(view: ToolView | undefined): HeadShape {
+function headOf(view: JSXNode | undefined): HeadShape {
 	const heads = withRole(view, "todo-ng.head");
 	expect(heads).toHaveLength(1);
 	const [status, label, summary] = resolveChildren(heads[0]?.children())();
@@ -123,14 +127,7 @@ function headOf(view: ToolView | undefined): HeadShape {
 	};
 }
 
-function firstTermPart(view: ToolView | undefined): UiNode {
-	const term = view?.term as Partial<LegacyTerm> | undefined;
-	const [node] = resolveChildren(term?.parts?.[0])();
-	if (node === undefined) throw new Error("Expected the hooks to draw a terminal part");
-	return node;
-}
-
-const bare: ToolResult<TodoNgDetails> = {
+const bare: AgentToolResult<TodoNgDetails> = {
 	content: [{ type: "text", text: "Todo list initialized." }],
 	details: {
 		op: "init",
@@ -150,14 +147,14 @@ const bare: ToolResult<TodoNgDetails> = {
 	},
 };
 
-const failed: ToolResult<TodoNgDetails> = { ...result, content: [{ type: "text", text: "done_id t9 does not exist" }], isError: true };
+const failed: AgentToolResult<TodoNgDetails> = { ...result, content: [{ type: "text", text: "done_id t9 does not exist" }], isError: true };
 
 afterEach(() => setNativeRenderingForTest(false));
 
 describe("terminal todo card", () => {
 	test("a streaming call draws the head row with a spinner, the label and the goal first, then the call preview", () => {
-		const view = presenter.call?.(initArgs, streaming);
-		expect(firstTermPart(view).props().role).toBe("todo-ng.card");
+		const view = TODO_TOOL_DEFINITION.renderCall(initArgs);
+		expect(rootOf(view).props().role).toBe("todo-ng.card");
 		expect(headOf(view)).toEqual({
 			status: { kind: "spinner", name: undefined, tone: undefined },
 			label: expect.objectContaining({ spans: [{ t: "Todo", s: "accent" }] }),
@@ -170,10 +167,10 @@ describe("terminal todo card", () => {
 	});
 
 	test("once a result exists the head row comes first, with a success glyph and progress, then our panel", () => {
-		expect(presenter.merge).toBe(true);
-		const view = presenter.result?.(result, settled, initArgs);
+		expect(TODO_TOOL_DEFINITION.mergeCallAndResult).toBe(true);
+		const view = drawResult(result, settled, initArgs);
 
-		expect(firstTermPart(view).props().role).toBe("todo-ng.card");
+		expect(rootOf(view).props().role).toBe("todo-ng.card");
 		expect(headOf(view)).toEqual({
 			status: { kind: "icon", name: "status.success", tone: "success" },
 			label: expect.objectContaining({ spans: [{ t: "Todo", s: "accent" }] }),
@@ -189,11 +186,11 @@ describe("terminal todo card", () => {
 	});
 
 	test("a failed call draws the head row with an error glyph and the error text", () => {
-		const view = presenter.result?.(failed, settled, { done_id: "t9" });
+		const view = drawResult(failed, settled, { done_id: "t9" });
 
 		expect(headOf(view).status).toEqual({ kind: "icon", name: "status.error", tone: "error" });
 		expect(headOf(view).summary).toEqual(expect.objectContaining({ text: "done t9" }));
-		const errors = ofKind(view?.body, "text").filter((node) => node.props().role === "todo-ng.error");
+		const errors = ofKind(view, "text").filter((node) => node.props().role === "todo-ng.error");
 		expect(errors.map((node) => ({ tone: node.props().tone, text: node.props().text }))).toEqual([
 			{ tone: "error", text: "done_id t9 does not exist" },
 		]);
@@ -201,55 +198,36 @@ describe("terminal todo card", () => {
 });
 
 describe("Tern todo card", () => {
-	test("a streaming call keeps the host's head and fills the body with the call preview, without a head row of ours", () => {
+	test("a streaming call draws only the call preview, so the host keeps its head", () => {
 		setNativeRenderingForTest(true);
-		const view = presenter.call?.(initArgs, streaming);
-		expect(view).toEqual(expect.objectContaining({ head: hostTodo.call?.(initArgs, streaming)?.head }));
-		const previews = withRole(view, "todo-ng.preview");
-		expect(previews).toHaveLength(1);
-		expect(ofKind(previews, "text").map((node) => node.props().text)).toContain(PREVIEW_MARKER);
+		const view = TODO_TOOL_DEFINITION.renderCall(initArgs);
+		expect(rootOf(view).props().role).toBe("todo-ng.preview");
+		expect(ofKind(view, "text").map((node) => node.props().text)).toContain(PREVIEW_MARKER);
 		expect(withRole(view, "todo-ng.head")).toHaveLength(0);
 	});
 
-	test("a result the host card holds whole keeps the host's native checklist body", () => {
+	test("a result the host card holds whole draws nothing, so the host keeps its native checklist body", () => {
 		setNativeRenderingForTest(true);
-		const view = presenter.result?.(bare, settled, { add: [{ title: "Plain task" }] });
-		const host = hostTodo.result?.(bare, settled, { add: [{ title: "Plain task" }] });
-
-		expect(view?.head).toEqual(host?.head);
-		expect(nodesIn(view?.body).map((node) => node.kind)).toEqual(nodesIn(host?.body).map((node) => node.kind));
-		expect(ofKind(view?.body, "checklist").map((node) => ({ role: node.props().role, mode: node.props().mode }))).toEqual([
-			{ role: undefined, mode: "full" },
-		]);
+		expect(drawResult(bare, settled, { add: [{ title: "Plain task" }] })).toBeUndefined();
 	});
 
-	test("a goal and explanations fill the body with the same kinds under the host head, without a head row of ours", () => {
+	test("a goal and explanations draw our panel without a head row of ours", () => {
 		setNativeRenderingForTest(true);
-		const view = presenter.result?.(result, { ...settled, expanded: true }, initArgs);
+		const view = drawResult(result, expanded, initArgs);
 
-		expect(view?.head?.target).toBe("0/2");
+		expect(rootOf(view).props().role).toBe("todo-ng.panel");
 		expect(withRole(view, "todo-ng.head")).toHaveLength(0);
-		expect(ofKind(view?.body, "kv").map((node) => node.props().items.map((item) => item.k))).toEqual([
-			["Objective", "Measure", "Done when"],
-		]);
-		const notes = ofKind(view?.body, "checklist").flatMap((node) =>
-			node.props().phases.flatMap((phase) => phase.items.map((item) => item.note)),
-		);
+		expect(ofKind(view, "kv").map((node) => node.props().items.map((item) => item.k))).toEqual([["Objective", "Measure", "Done when"]]);
+		const notes = ofKind(view, "checklist").flatMap((node) => node.props().phases.flatMap((phase) => phase.items.map((item) => item.note)));
 		expect(notes).toEqual([
 			expect.stringContaining("Follow the host view merge"),
 			expect.stringContaining("Declare mergeCallAndResult on the tool"),
 		]);
 	});
 
-	test("a failed call keeps the host's native error body", () => {
+	test("a failed call draws nothing, so the host keeps its native error body", () => {
 		setNativeRenderingForTest(true);
-		const view = presenter.result?.(failed, settled, { done_id: "t9" });
-		const host = hostTodo.result?.(failed, settled, { done_id: "t9" });
-
-		expect(view?.tone).toBe("error");
-		expect(view?.head).toEqual(host?.head);
-		expect(nodesIn(view?.body).map((node) => node.kind)).toEqual(nodesIn(host?.body).map((node) => node.kind));
-		expect(withRole(view, "todo-ng.error")).toHaveLength(0);
+		expect(drawResult(failed, settled, { done_id: "t9" })).toBeUndefined();
 	});
 });
 
@@ -258,7 +236,7 @@ describe("one card per todo call", () => {
 		const deltaArgs = { done_id: "t1" };
 		const [first, second] = snapshot.phases[0]?.items ?? [];
 		if (first === undefined || second === undefined) throw new Error("Expected two snapshot items");
-		const deltaResult: ToolResult<TodoNgDetails> = {
+		const deltaResult: AgentToolResult<TodoNgDetails> = {
 			content: [{ type: "text", text: "Updated." }],
 			details: {
 				op: "done",
@@ -291,20 +269,20 @@ describe("one card per todo call", () => {
 			},
 		};
 
-		const collapsed = presenter.result?.(deltaResult, settled, deltaArgs);
-		expect(collapsed?.head?.target).toBe("1/2");
+		const collapsed = drawResult(deltaResult, settled, deltaArgs);
+		expect(headOf(collapsed).summary).toEqual(expect.objectContaining({ text: "1/2 · done t1" }));
 		expect(itemTexts(collapsed)).toEqual(["Read the merge path · 25m"]);
-		expect(ofKind(collapsed?.body, "kv")).toHaveLength(0);
+		expect(ofKind(collapsed, "kv")).toHaveLength(0);
 		const collapsedLines = painted(collapsed);
 		expect(count(collapsedLines, "Read the merge path · 25m")).toBe(1);
 		expect(count(collapsedLines, "Set the flag · 10m")).toBe(0);
 		expect(count(collapsedLines, "Objective: Stop the double render")).toBe(0);
 
-		const expanded = presenter.result?.(deltaResult, { ...settled, expanded: true }, deltaArgs);
-		expect(expanded?.head?.target).toBe("1/2");
-		expect(itemTexts(expanded)).toEqual(["Read the merge path · 25m", "Set the flag · 10m"]);
-		expect(ofKind(expanded?.body, "kv")).toHaveLength(1);
-		const expandedLines = painted(expanded);
+		const opened = drawResult(deltaResult, expanded, deltaArgs);
+		expect(headOf(opened).summary).toEqual(expect.objectContaining({ text: "1/2 · done t1" }));
+		expect(itemTexts(opened)).toEqual(["Read the merge path · 25m", "Set the flag · 10m"]);
+		expect(ofKind(opened, "kv")).toHaveLength(1);
+		const expandedLines = painted(opened);
 		expect(count(expandedLines, "Read the merge path · 25m")).toBe(1);
 		expect(count(expandedLines, "Set the flag · 10m")).toBe(1);
 		expect(expandedLines.map(stripEscapes).filter((line) => /^Objective\s+Stop the double render$/.test(line.trim()))).toHaveLength(1);
