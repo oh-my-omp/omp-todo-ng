@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import path from "node:path";
 import { z } from "@oh-my-pi/omptype/zod";
-import { type OmpRun, PROVIDER, type RpcFrame, runOmp } from "./omp-rpc.ts";
+import { type AgentFile, type OmpRun, PROVIDER, type RpcFrame, runOmp } from "./omp-rpc.ts";
 import { type ScriptedTurn, type ServedRequest, startScriptedProvider } from "./scripted-provider.ts";
 
 const EXTENSION = path.resolve(import.meta.dir, "..", "index.ts");
@@ -13,6 +13,19 @@ const AUX = "aux";
 const RUN_TIMEOUT_MS = 60_000;
 const STOP_MARK = "You stopped with";
 const GOAL = { title: "Stop reminder trace", summary: "hello.txt exists", acceptance: "File written" };
+const INLINE_AGENT: AgentFile = {
+	name: "inline",
+	markdown: [
+		"---",
+		"name: inline",
+		"description: Runs the assignment on the parent's turn",
+		'model: "@task"',
+		"blocking: true",
+		"---",
+		"Complete the assignment.",
+		"",
+	].join("\n"),
+};
 
 const MAIN_SCRIPT: readonly ScriptedTurn[] = [
 	{
@@ -27,7 +40,7 @@ const MAIN_SCRIPT: readonly ScriptedTurn[] = [
 			},
 		],
 	},
-	{ text: "", calls: [{ name: "task", arguments: { agent: "task", task: "Show the todo view", solutionSpace: "none" } }] },
+	{ text: "", calls: [{ name: "task", arguments: { agent: INLINE_AGENT.name, task: "Show the todo view", solutionSpace: "none" } }] },
 	{ text: "Pausing here." },
 	{
 		text: "",
@@ -172,9 +185,9 @@ async function traceOf(extensions: readonly string[]): Promise<Trace> {
 				modelRoles: { default: aux, smol: aux, slow: aux, plan: aux, commit: aux, title: aux, task: `${PROVIDER}/${CHILD}` },
 				skills: { enabled: false },
 				startup: { showSplash: false, setupWizard: false },
-				async: { enabled: false },
 			},
 			extensions,
+			agents: [INLINE_AGENT],
 			prompt: "Write hello.txt",
 			settled: (frames) => frames.some((frame) => frame.type === "prompt_result"),
 			timeoutMs: RUN_TIMEOUT_MS,
