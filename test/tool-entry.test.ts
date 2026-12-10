@@ -20,7 +20,9 @@ afterEach(() => {
 function createRegisteredHarness(cwd = "/tmp/todo-ng-entry-tests") {
 	const manager = SessionManager.inMemory(cwd);
 	const base = hostSession(manager);
-	const session = Object.setPrototypeOf(base, AgentSession.prototype) as AgentSession;
+	const session = Object.assign(Object.setPrototypeOf(base, AgentSession.prototype) as AgentSession, {
+		getEnabledToolNames: () => ["edit", "todo"],
+	});
 	const agentId = `entry-${crypto.randomUUID()}`;
 	const ref = AgentRegistry.global().register({ id: agentId, displayName: "Entry test", kind: "main", session });
 	registered.push({ id: agentId, ref });
@@ -32,6 +34,54 @@ function createRegisteredHarness(cwd = "/tmp/todo-ng-entry-tests") {
 		return result;
 	};
 	return { call, session, ctx };
+}
+
+async function restoredTools(name: string): Promise<AgentTool[]> {
+	const handlers: HostHandlers = new Map();
+	await todoNg(
+		stubExtensionApi({
+			on: collectInto(handlers),
+			registerTool: () => {},
+			registerCommand: () => {},
+			registerShortcut: () => {},
+			registerMessageRenderer: () => {},
+			events: new EventBus(),
+			logger: hostLogger(),
+		}),
+	);
+
+	const manager = SessionManager.inMemory("/tmp/todo-ng-subagent-restore");
+	const base = hostSession(manager);
+	let rpcTools: AgentTool[] = [];
+	let hook: (() => Promise<void>) | undefined;
+	const session = Object.assign(Object.setPrototypeOf(base, AgentSession.prototype) as AgentSession, {
+		getEnabledToolNames: () => ["edit"],
+		getAllToolNames: () => ["edit"],
+		getAllToolInfos: () => [],
+		setActiveToolsByName: async () => {},
+		refreshRpcHostTools: async (tools: AgentTool[]) => {
+			rpcTools = tools;
+		},
+		agent: {
+			addBeforeModelCallHook: (fn: () => Promise<void>) => {
+				hook = fn;
+			},
+		},
+	});
+	const agentId = `sub-${crypto.randomUUID()}`;
+	const ref = AgentRegistry.global().register({ id: agentId, displayName: "Sub", kind: "sub", session });
+	registered.push({ id: agentId, ref });
+	const ctx = stubExtensionContext({
+		cwd: "/tmp/todo-ng-subagent-restore",
+		sessionManager: manager,
+		model: undefined,
+		agent: subAgent(agentId, name),
+	});
+
+	for (const handler of handlers.get("before_agent_start") ?? []) await handler({ type: "before_agent_start" }, ctx);
+	if (hook === undefined) throw new Error("Expected a before-model-call hook on the subagent");
+	await hook();
+	return rpcTools;
 }
 
 function textOf(result: AgentToolResult<TodoNgDetails>): string {
@@ -112,52 +162,16 @@ describe("todo rules behind the omompTool entry", () => {
 	});
 
 	test("a subagent without a registered todo gets it back as an omompTool RPC host tool", async () => {
-		const handlers: HostHandlers = new Map();
-		await todoNg(
-			stubExtensionApi({
-				on: collectInto(handlers),
-				registerTool: () => {},
-				registerCommand: () => {},
-				registerShortcut: () => {},
-				registerMessageRenderer: () => {},
-				events: new EventBus(),
-				logger: hostLogger(),
-			}),
-		);
-
-		const manager = SessionManager.inMemory("/tmp/todo-ng-subagent-restore");
-		const base = hostSession(manager);
-		let rpcTools: AgentTool[] = [];
-		let hook: (() => Promise<void>) | undefined;
-		const session = Object.assign(Object.setPrototypeOf(base, AgentSession.prototype) as AgentSession, {
-			getEnabledToolNames: () => ["edit"],
-			getAllToolNames: () => ["edit"],
-			getAllToolInfos: () => [],
-			setActiveToolsByName: async () => {},
-			refreshRpcHostTools: async (tools: AgentTool[]) => {
-				rpcTools = tools;
-			},
-			agent: {
-				addBeforeModelCallHook: (fn: () => Promise<void>) => {
-					hook = fn;
-				},
-			},
-		});
-		const agentId = `sub-${crypto.randomUUID()}`;
-		const ref = AgentRegistry.global().register({ id: agentId, displayName: "Sub", kind: "sub", session });
-		registered.push({ id: agentId, ref });
-		const ctx = stubExtensionContext({
-			cwd: "/tmp/todo-ng-subagent-restore",
-			sessionManager: manager,
-			model: undefined,
-			agent: subAgent(agentId),
-		});
-
-		for (const handler of handlers.get("before_agent_start") ?? []) await handler({ type: "before_agent_start" }, ctx);
-		expect(hook).toBeDefined();
-		await hook?.();
+		const rpcTools = await restoredTools("task");
 		expect(rpcTools.map((tool) => [tool.name, tool.lenientArgValidation])).toEqual([["todo", true]]);
 		const viewResult = await rpcTools[0]?.execute("sub-1", { view: "", drop_ids: [] });
 		expect(viewResult?.isError).not.toBe(true);
 	});
+
+	test.each(["flow:worker", "task:readonly", "mentor:default", "swarm:orchestrator"])(
+		"a %s subagent with edit does not get todo back",
+		async (name) => {
+			expect(await restoredTools(name)).toEqual([]);
+		},
+	);
 });

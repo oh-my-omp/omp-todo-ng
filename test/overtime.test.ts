@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	AgentSession,
+	type ExtensionAgentIdentity,
 	type ExtensionAPI,
 	type ExtensionContext,
 	type ExtensionEvent,
@@ -11,7 +12,7 @@ import {
 	type SessionEntry,
 } from "@oh-my-pi/pi-coding-agent";
 import { createNoOpUIContext } from "@oh-my-pi/pi-coding-agent/extensibility/utils";
-import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
+import { type AgentRef, AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import type { TodoPhase as HostTodoPhase } from "@oh-my-pi/pi-coding-agent/tools/details/todo";
 import { resolveChildren, type UiNode } from "@oh-my-pi/pi-tui";
@@ -31,7 +32,7 @@ import {
 	type TodoStatus,
 	transition,
 } from "../src/state.ts";
-import { appendStateResult, collectInto, type HostHandlers, hostLogger, inertTimer, renderersInto, subAgent } from "./host.ts";
+import { appendStateResult, collectInto, type HostHandlers, hostLogger, inertTimer, mainAgent, renderersInto, subAgent } from "./host.ts";
 import { paintRows } from "./paint.ts";
 
 const epoch = Date.parse("2026-10-15T12:00:00.000Z");
@@ -135,8 +136,12 @@ class DeadlineClock {
 	}
 }
 
-async function withScheduler(run: (fixture: SchedulerFixture) => Promise<void>, cwd = "/tmp/overtime-regression"): Promise<void> {
-	const fixture = new SchedulerFixture(cwd);
+async function withScheduler(
+	run: (fixture: SchedulerFixture) => Promise<void>,
+	cwd = "/tmp/overtime-regression",
+	identity: (id: string) => ExtensionAgentIdentity = subAgent,
+): Promise<void> {
+	const fixture = new SchedulerFixture(cwd, identity);
 	try {
 		await fixture.emit({ type: "session_start" });
 		await run(fixture);
@@ -176,12 +181,7 @@ class SchedulerFixture {
 
 	bound = this.session;
 
-	readonly ref = AgentRegistry.global().register({
-		id: this.agentId,
-		displayName: "Overtime regression",
-		kind: "sub",
-		session: this.bound,
-	});
+	readonly ref: AgentRef;
 
 	readonly api = stubExtensionApi({
 		on: collectInto(this.handlers),
@@ -196,14 +196,23 @@ class SchedulerFixture {
 		}),
 	});
 
-	constructor(readonly cwd: string) {
+	constructor(
+		readonly cwd: string,
+		readonly identity: (id: string) => ExtensionAgentIdentity,
+	) {
+		this.ref = AgentRegistry.global().register({
+			id: this.agentId,
+			displayName: "Overtime regression",
+			kind: identity(this.agentId).kind,
+			session: this.bound,
+		});
 		registerOvertime(this.api);
 	}
 
 	async emit(event: ExtensionEvent): Promise<void> {
 		const ctx = stubExtensionContext({
 			cwd: this.cwd,
-			agent: subAgent(this.agentId),
+			agent: this.identity(this.agentId),
 			sessionManager: this.manager,
 			model: undefined,
 			isIdle: () => this.idle,
@@ -419,6 +428,43 @@ describe("overtime deadline scheduling", () => {
 			expect(warnings(fixture.manager)).toEqual([]);
 			expect(fixture.clock.deadlines).toEqual([]);
 		});
+	});
+
+	test("a subagent's run end (yield or abort) disarms its deadline until its next run starts", async () => {
+		await withScheduler(async (fixture) => {
+			await fixture.append(estimatedState());
+			expect(fixture.clock.deadlines).toEqual([epoch + 60_000]);
+			await fixture.emit({ type: "agent_end", messages: [] });
+			expect(fixture.clock.deadlines).toEqual([]);
+			await fixture.clock.advanceTo(epoch + 420_000);
+			expect(warnings(fixture.manager)).toEqual([]);
+			await fixture.emit({ type: "before_agent_start", reason: "prompt", prompt: "follow-up", systemPrompt: [] });
+			expect(warningDetails(fixture.manager)).toMatchObject({ budgetId: "original-budget", elapsedMs: 420_000 });
+		});
+	});
+
+	test("a subagent run paused for more work keeps its deadline", async () => {
+		await withScheduler(async (fixture) => {
+			await fixture.append(estimatedState());
+			await fixture.emit({ type: "agent_end", messages: [], willContinue: true, awaitingAsyncWork: true });
+			expect(fixture.clock.deadlines).toEqual([epoch + 60_000]);
+			await fixture.clock.advanceTo(epoch + 60_000);
+			expect(warningDetails(fixture.manager)).toMatchObject({ budgetId: "original-budget", elapsedMs: 60_000 });
+		});
+	});
+
+	test("a main session's run end keeps its deadline", async () => {
+		await withScheduler(
+			async (fixture) => {
+				await fixture.append(estimatedState());
+				await fixture.emit({ type: "agent_end", messages: [] });
+				expect(fixture.clock.deadlines).toEqual([epoch + 60_000]);
+				await fixture.clock.advanceTo(epoch + 60_000);
+				expect(warningDetails(fixture.manager)).toMatchObject({ budgetId: "original-budget", elapsedMs: 60_000 });
+			},
+			undefined,
+			mainAgent,
+		);
 	});
 
 	test("defers overtime sendMessage while compaction barrier is active and flushes on release", async () => {
