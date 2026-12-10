@@ -9,12 +9,15 @@ export const PROVIDER = "scripted";
 
 export type RpcFrame = Readonly<Record<string, unknown>>;
 
+export type AgentFile = { readonly name: string; readonly markdown: string };
+
 export type OmpRunSpec = {
 	readonly baseUrl: string;
 	readonly models: readonly string[];
 	readonly mainModel: string;
 	readonly config: Readonly<Record<string, unknown>>;
 	readonly extensions: readonly string[];
+	readonly agents: readonly AgentFile[];
 	readonly prompt: string;
 	readonly settled: (frames: readonly RpcFrame[]) => boolean;
 	readonly timeoutMs: number;
@@ -60,9 +63,11 @@ export async function runOmp(spec: OmpRunSpec): Promise<OmpRun> {
 	const agentDir = path.join(home, ".omp", "agent");
 	const cwd = path.join(root, "work");
 	const sessions = path.join(root, "sessions");
-	for (const dir of [agentDir, cwd, sessions]) mkdirSync(dir, { recursive: true });
+	const agents = path.join(agentDir, "agents");
+	for (const dir of [agentDir, agents, cwd, sessions]) mkdirSync(dir, { recursive: true });
 	writeFileSync(path.join(agentDir, "models.yml"), `${JSON.stringify(modelsConfig(spec.baseUrl, spec.models), null, 2)}\n`);
 	writeFileSync(path.join(agentDir, "config.yml"), `${JSON.stringify(spec.config, null, 2)}\n`);
+	for (const agent of spec.agents) writeFileSync(path.join(agents, `${agent.name}.md`), agent.markdown);
 	const child = Bun.spawn(
 		[
 			process.execPath,
