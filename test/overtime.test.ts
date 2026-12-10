@@ -14,9 +14,9 @@ import { createNoOpUIContext } from "@oh-my-pi/pi-coding-agent/extensibility/uti
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import type { TodoPhase as HostTodoPhase } from "@oh-my-pi/pi-coding-agent/tools/details/todo";
-import { printRows } from "@oh-my-pi/pi-coding-agent/ui/print-rows";
 import { resolveChildren, type UiNode } from "@oh-my-pi/pi-tui";
 import { enterCompactionBarrier, releaseCompactionBarrier } from "../omomp-shared/compact-handoff.ts";
+import { stubExtensionApi, stubExtensionContext } from "../omomp-shared/host-stub.ts";
 import { foldBranch } from "../src/branch.ts";
 import { commitTodoState } from "../src/commit.ts";
 import { registerOvertime, renderOvertime } from "../src/overtime.ts";
@@ -31,12 +31,12 @@ import {
 	type TodoStatus,
 	transition,
 } from "../src/state.ts";
-import { appendStateResult } from "./host.ts";
+import { appendStateResult, collectInto, type HostHandlers, hostLogger, inertTimer, renderersInto, subAgent } from "./host.ts";
+import { paintRows } from "./paint.ts";
 
 const epoch = Date.parse("2026-10-15T12:00:00.000Z");
 const title = "Deliver the full task";
 type Warning = Extract<SessionEntry, { type: "custom_message" }>;
-type Handler = (event: ExtensionEvent, ctx: ExtensionContext) => unknown;
 
 const stateOfManager = (manager: SessionManager): TodoNgState => foldBranch(manager.getBranch()).state;
 
@@ -89,7 +89,6 @@ function warningDetails(manager: SessionManager) {
 
 class DeadlineClock {
 	now = epoch;
-	#nextHandle = 0;
 	#scheduled = new Map<Timer, { at: number; run: () => void }>();
 
 	constructor() {
@@ -97,7 +96,7 @@ class DeadlineClock {
 	}
 
 	setTimeout: ExtensionContext["setTimeout"] = (callback, ms = 0, ...args) => {
-		const handle = ++this.#nextHandle as unknown as Timer;
+		const handle = inertTimer();
 		this.#scheduled.set(handle, { at: this.now + ms, run: () => callback(...args) });
 		return handle;
 	};
@@ -157,7 +156,7 @@ class SchedulerFixture {
 	readonly agentId = `overtime-regression-${crypto.randomUUID()}`;
 	readonly errors: string[] = [];
 	readonly deliveries: unknown[] = [];
-	readonly handlers = new Map<string, Handler[]>();
+	readonly handlers: HostHandlers = new Map();
 	readonly renderers = new Map<string, MessageRenderer>();
 	idle = true;
 	manager = SessionManager.inMemory("/tmp/overtime-regression");
@@ -184,36 +183,33 @@ class SchedulerFixture {
 		session: this.bound,
 	});
 
-	readonly api = {
-		on: (event: string, handler: Handler) => {
-			const handlers = this.handlers.get(event) ?? [];
-			handlers.push(handler);
-			this.handlers.set(event, handlers);
-		},
-		registerMessageRenderer: (type: string, renderer: MessageRenderer) => {
-			this.renderers.set(type, renderer);
-		},
+	readonly api = stubExtensionApi({
+		on: collectInto(this.handlers),
+		registerMessageRenderer: renderersInto(this.renderers),
 		sendMessage: ((message, options) => {
 			if (typeof message === "string") throw new Error("Expected a structured overtime warning");
 			this.deliveries.push(options);
 			this.manager.appendCustomMessageEntry(message.customType, message.content, message.display, message.details, message.attribution);
 		}) satisfies ExtensionAPI["sendMessage"],
-		logger: { warn: (message: string) => this.errors.push(message) },
-	} as unknown as ExtensionAPI;
+		logger: hostLogger((message) => {
+			this.errors.push(message);
+		}),
+	});
 
 	constructor(readonly cwd: string) {
 		registerOvertime(this.api);
 	}
 
 	async emit(event: ExtensionEvent): Promise<void> {
-		const ctx = {
+		const ctx = stubExtensionContext({
 			cwd: this.cwd,
-			agent: { id: this.agentId },
+			agent: subAgent(this.agentId),
 			sessionManager: this.manager,
+			model: undefined,
 			isIdle: () => this.idle,
 			setTimeout: this.clock.setTimeout,
 			clearTimer: this.clock.clearTimer,
-		} as unknown as ExtensionContext;
+		});
 		for (const handler of this.handlers.get(event.type) ?? []) await handler(event, ctx);
 		await Promise.resolve();
 	}
@@ -585,7 +581,7 @@ describe("overtime warning renderer", () => {
 			await fixture.clock.advanceTo(epoch + 60_000);
 			const [warning] = warnings(fixture.manager);
 			if (warning === undefined) throw new Error("Expected the overtime warning");
-			const rows = printRows(
+			const rows = paintRows(
 				() =>
 					renderOvertime({
 						role: "custom",

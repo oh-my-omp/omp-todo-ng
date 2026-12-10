@@ -5,9 +5,11 @@ import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
+import { stubExtensionApi, stubExtensionContext } from "../../omomp-shared/host-stub.ts";
 import { foldBranch } from "../../src/branch.ts";
 import { hostPhases, TODO_NG_NOTES_TYPE } from "../../src/state.ts";
-import { todoResultMessage } from "../host.ts";
+import { collectInto, type HostHandlers, hostLogger, mainAgent, todoResultMessage } from "../host.ts";
 import { appendTodoChange, fillBranch, messageEntry } from "../ui-fixture.ts";
 
 const args = new Map<string, string>();
@@ -18,7 +20,8 @@ const rounds = Number(args.get("--rounds") ?? "200");
 const reminderCounts = (args.get("--reminders") ?? "0,119,704").split(",").map(Number);
 const selected = args.get("--paths")?.split(",");
 
-type Handler = (event: Record<string, unknown>, ctx: Record<string, unknown>) => unknown;
+const BENCH_CWD = "/tmp/todo-ng-tree-bench";
+
 type Hud = { node(): unknown; refresh(): void };
 type Modules = {
 	runTodo: (session: unknown, raw: unknown) => Promise<unknown>;
@@ -40,13 +43,16 @@ const modules: Modules = {
 	...((await import(`${src}/src/reminders.ts`)) as Pick<Modules, "contextMessages">),
 };
 
-function stubPi(handlers: Map<string, Handler[]>, manager: SessionManager): ExtensionAPI {
-	return {
-		on: (event: string, handler: Handler) => handlers.set(event, [...(handlers.get(event) ?? []), handler]),
+function stubPi(handlers: HostHandlers, manager: SessionManager): ExtensionAPI {
+	return stubExtensionApi({
+		on: collectInto(handlers),
 		sendMessage: () => {},
-		appendEntry: (customType: string, data: unknown) => manager.appendCustomEntry(customType, data),
-		logger: { warn: (message: string, data: unknown) => console.error("warn", message, data) },
-	} as unknown as ExtensionAPI;
+		appendEntry: (customType, data) => {
+			manager.appendCustomEntry(customType, data);
+		},
+		events: new EventBus(),
+		logger: hostLogger((message, data) => console.error("warn", message, data)),
+	});
 }
 
 function sessionOver(manager: SessionManager): AgentSession {
@@ -60,7 +66,7 @@ function sessionOver(manager: SessionManager): AgentSession {
 }
 
 function freshBranch(n: number): SessionManager {
-	const manager = SessionManager.inMemory("/tmp/todo-ng-tree-bench");
+	const manager = SessionManager.inMemory(BENCH_CWD);
 	fillBranch(manager, n);
 	return manager;
 }
@@ -105,9 +111,9 @@ async function planningPath(n: number): Promise<Sample> {
 	) as AgentSession;
 	const agentId = `tree-bench-${crypto.randomUUID()}`;
 	const ref = AgentRegistry.global().register({ id: agentId, displayName: "bench", kind: "main", session });
-	const handlers = new Map<string, Handler[]>();
+	const handlers: HostHandlers = new Map();
 	modules.registerPlanning(stubPi(handlers, manager));
-	const ctx = { sessionManager: manager, agent: { id: agentId, kind: "main" } };
+	const ctx = stubExtensionContext({ cwd: BENCH_CWD, sessionManager: manager, model: undefined, agent: mainAgent(agentId) });
 	const afterTools = handlers.get("tool_result")?.[0];
 	if (afterTools === undefined) throw new Error("no planning tool_result handler");
 	let k = 0;
@@ -161,15 +167,17 @@ async function overtimePath(n: number): Promise<Sample> {
 	const session = sessionOver(manager);
 	const agentId = `tree-bench-${crypto.randomUUID()}`;
 	const ref = AgentRegistry.global().register({ id: agentId, displayName: "bench", kind: "main", session });
-	const handlers = new Map<string, Handler[]>();
+	const handlers: HostHandlers = new Map();
 	modules.registerOvertime(stubPi(handlers, manager));
-	const ctx = {
-		agent: { id: agentId, kind: "main" },
+	const ctx = stubExtensionContext({
+		cwd: BENCH_CWD,
+		agent: mainAgent(agentId),
 		sessionManager: manager,
+		model: undefined,
 		isIdle: () => true,
-		setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms),
-		clearTimer: (handle: Timer) => clearTimeout(handle),
-	};
+		setTimeout: (callback, ms, ...args) => setTimeout(callback, ms, ...args),
+		clearTimer: (handle) => clearTimeout(handle),
+	});
 	const emit = async (event: Record<string, unknown>): Promise<void> => {
 		for (const handler of handlers.get(String(event.type)) ?? []) await handler(event, ctx);
 	};
@@ -224,7 +232,7 @@ const stopReminder = (index: number): Parameters<SessionManager["appendMessage"]
 const reminderDigests: string[] = [];
 
 async function remindersPath(n: number, reminders: number): Promise<Sample> {
-	const manager = SessionManager.inMemory("/tmp/todo-ng-tree-bench");
+	const manager = SessionManager.inMemory(BENCH_CWD);
 	const chunks = Math.max(1, reminders);
 	for (let chunk = 0; chunk < chunks; chunk++) {
 		fillBranch(manager, Math.floor(n / chunks));

@@ -1,14 +1,15 @@
-import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
+import type { SessionEntry } from "@oh-my-pi/pi-coding-agent";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import type { TodoPhase as HostTodoPhase } from "@oh-my-pi/pi-coding-agent/tools/details/todo";
 import { foldBranch } from "../src/branch.ts";
+import type { HostListSession } from "../src/commit.ts";
 import { FRESH, hostPhases, TODO_NG_NOTES_TYPE } from "../src/state.ts";
 import { todoResultMessage } from "./host.ts";
 
 export type UiFixture = {
 	readonly manager: SessionManager;
 	readonly raw: SessionManager;
-	readonly session: AgentSession;
+	readonly session: HostListSession;
 	readonly counters: { copies: number; views: number; reads: number };
 	resetCounters(): void;
 };
@@ -19,21 +20,21 @@ const isIndex = (prop: string | symbol): prop is string =>
 export function fixture(dir: string): UiFixture {
 	const manager = SessionManager.inMemory(dir);
 	const counters = { copies: 0, views: 0, reads: 0 };
-	let rawView: readonly unknown[] | undefined;
-	let counted: readonly unknown[] | undefined;
+	let rawView: readonly SessionEntry[] | undefined;
+	let counted: readonly SessionEntry[] | undefined;
 
-	const countedView = (): readonly unknown[] => {
+	const countedView = (): readonly SessionEntry[] => {
 		const view = manager.getBranchView();
-		if (view !== (rawView as unknown)) {
-			rawView = view as unknown as readonly unknown[];
+		if (view !== rawView) {
+			rawView = view;
 			counted = new Proxy(view, {
 				get(target, prop, receiver) {
 					if (isIndex(prop)) counters.reads += 1;
 					return Reflect.get(target, prop, receiver);
 				},
-			}) as unknown as readonly unknown[];
+			});
 		}
-		return counted ?? (view as unknown as readonly unknown[]);
+		return counted ?? view;
 	};
 
 	const proxied = new Proxy(manager, {
@@ -65,7 +66,7 @@ export function fixture(dir: string): UiFixture {
 	};
 
 	return {
-		manager: proxied as unknown as SessionManager,
+		manager: proxied,
 		raw: manager,
 		session: {
 			sessionManager: proxied,
@@ -74,7 +75,7 @@ export function fixture(dir: string): UiFixture {
 				cachedPhases = structuredClone(phases);
 				cachedAt = { length: proxied.getBranchView().length, leaf: proxied.getLeafId() };
 			},
-		} as unknown as AgentSession,
+		},
 		counters,
 		resetCounters: () => {
 			counters.copies = 0;
