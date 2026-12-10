@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { startScriptedProvider } from "../scripted-provider.ts";
+import { startScriptedProvider } from "../../omomp-shared/omp-trace.ts";
 import { fillBranch } from "../ui-fixture.ts";
 
 const SCRIPT_MODEL = "script";
@@ -22,7 +22,7 @@ const sessionDir = path.join(root, "sessions");
 const cwd = path.join(root, "work");
 for (const dir of [agentDir, sessionDir, cwd, path.join(root, "tmp")]) mkdirSync(dir, { recursive: true });
 
-const provider = startScriptedProvider({});
+const provider = startScriptedProvider({ kind: "by-model", turns: {} });
 try {
 	const model = {
 		id: SCRIPT_MODEL,
@@ -95,6 +95,6 @@ try {
 		`${variant} ${src} entries=${entries} runs=${runs} peak RSS MiB: median ${mib(peaks[Math.floor(runs / 2)] ?? 0)} [${peaks.map(mib).join(", ")}]`,
 	);
 } finally {
-	provider.stop();
+	await provider.stop();
 	rmSync(root, { recursive: true, force: true });
 }
