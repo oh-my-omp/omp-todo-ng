@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.11] - 2026-12-11
+
 ### Changed
 
 - The finished-round reminder, also the reason of its `edit` block, now says that a small follow-up fix needs only one `todo` call with a goal and a single item, placed before the `edit` in the same message.
