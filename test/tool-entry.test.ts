@@ -1,14 +1,15 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { AgentTool, AgentToolResult } from "@oh-my-pi/pi-agent-core";
-import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { AgentSession } from "@oh-my-pi/pi-coding-agent";
 import { type AgentRef, AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
 import todoNg, { TODO_TOOL_DEFINITION } from "../index.ts";
+import { stubExtensionApi, stubExtensionContext } from "../omomp-shared/host-stub.ts";
 import { omompTool } from "../omomp-shared/tool-entry.ts";
 import { registerPlanning } from "../src/planning.ts";
 import type { TodoNgDetails } from "../src/tool.ts";
-import { hostSession, todoResultMessage } from "./host.ts";
+import { collectInto, type HostHandlers, hostLogger, hostSession, mainAgent, subAgent, todoResultMessage } from "./host.ts";
 
 const registered: { id: string; ref: AgentRef }[] = [];
 
@@ -23,7 +24,7 @@ function createRegisteredHarness(cwd = "/tmp/todo-ng-entry-tests") {
 	const agentId = `entry-${crypto.randomUUID()}`;
 	const ref = AgentRegistry.global().register({ id: agentId, displayName: "Entry test", kind: "main", session });
 	registered.push({ id: agentId, ref });
-	const ctx = { cwd, sessionManager: manager, agent: { id: agentId, kind: "main" } } as unknown as ExtensionContext;
+	const ctx = stubExtensionContext({ cwd, sessionManager: manager, model: undefined, agent: mainAgent(agentId) });
 	const tool = omompTool(TODO_TOOL_DEFINITION);
 	const call = async (params: unknown): Promise<AgentToolResult<TodoNgDetails>> => {
 		const result = await tool.execute("call-1", params as never, undefined, undefined, ctx);
@@ -80,13 +81,8 @@ describe("todo rules behind the omompTool entry", () => {
 	});
 
 	test("planning edit-gate preview accepts empty optional fields and rejects empty array elements", async () => {
-		const handlers = new Map<string, ((event: Record<string, unknown>, ctx: ExtensionContext) => unknown)[]>();
-		const pi = {
-			on: (name: string, handler: (event: Record<string, unknown>, ctx: ExtensionContext) => unknown) =>
-				handlers.set(name, [...(handlers.get(name) ?? []), handler]),
-			logger: { warn: () => {} },
-		} as unknown as ExtensionAPI;
-		registerPlanning(pi);
+		const handlers: HostHandlers = new Map();
+		registerPlanning(stubExtensionApi({ on: collectInto(handlers), events: new EventBus(), logger: hostLogger() }));
 		const { session, ctx } = createRegisteredHarness();
 		const emitToolCall = async (toolName: string, input: Record<string, unknown>) => {
 			let last: unknown;
@@ -116,18 +112,18 @@ describe("todo rules behind the omompTool entry", () => {
 	});
 
 	test("a subagent without a registered todo gets it back as an omompTool RPC host tool", async () => {
-		const handlers = new Map<string, ((event: Record<string, unknown>, ctx: ExtensionContext) => unknown)[]>();
-		const pi = {
-			on: (name: string, handler: (event: Record<string, unknown>, ctx: ExtensionContext) => unknown) =>
-				handlers.set(name, [...(handlers.get(name) ?? []), handler]),
-			registerTool: () => {},
-			registerCommand: () => {},
-			registerShortcut: () => {},
-			registerMessageRenderer: () => {},
-			events: { on: () => () => {} },
-			logger: { warn: () => {} },
-		} as unknown as ExtensionAPI;
-		await todoNg(pi);
+		const handlers: HostHandlers = new Map();
+		await todoNg(
+			stubExtensionApi({
+				on: collectInto(handlers),
+				registerTool: () => {},
+				registerCommand: () => {},
+				registerShortcut: () => {},
+				registerMessageRenderer: () => {},
+				events: new EventBus(),
+				logger: hostLogger(),
+			}),
+		);
 
 		const manager = SessionManager.inMemory("/tmp/todo-ng-subagent-restore");
 		const base = hostSession(manager);
@@ -150,11 +146,12 @@ describe("todo rules behind the omompTool entry", () => {
 		const agentId = `sub-${crypto.randomUUID()}`;
 		const ref = AgentRegistry.global().register({ id: agentId, displayName: "Sub", kind: "sub", session });
 		registered.push({ id: agentId, ref });
-		const ctx = {
+		const ctx = stubExtensionContext({
 			cwd: "/tmp/todo-ng-subagent-restore",
 			sessionManager: manager,
-			agent: { id: agentId, kind: "sub" },
-		} as unknown as ExtensionContext;
+			model: undefined,
+			agent: subAgent(agentId),
+		});
 
 		for (const handler of handlers.get("before_agent_start") ?? []) await handler({ type: "before_agent_start" }, ctx);
 		expect(hook).toBeDefined();

@@ -2,20 +2,19 @@ import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ExtensionAPI, ExtensionContext, ToolCallEventResult } from "@oh-my-pi/pi-coding-agent";
-import { AgentSession } from "@oh-my-pi/pi-coding-agent";
+import { AgentSession, Settings, type ToolCallEventResult } from "@oh-my-pi/pi-coding-agent";
 import { EditTool } from "@oh-my-pi/pi-coding-agent/edit";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
+import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
 import { getSharedCompactCoordinator } from "../omomp-shared/compact-handoff.ts";
+import { stubExtensionApi, stubExtensionContext } from "../omomp-shared/host-stub.ts";
 import { saveTodoEdit } from "../src/edit.ts";
 import { formatClock, formatDateTime } from "../src/format.ts";
 import { PLANNING_SOURCE, registerPlanning } from "../src/planning.ts";
 import { runTodo } from "../src/tool.ts";
-import { hostSession, runPersisted } from "./host.ts";
+import { collectInto, type HostHandlers, hostLogger, hostSession, mainAgent, runPersisted } from "./host.ts";
 
-type Handler = (event: Record<string, unknown>, ctx: ExtensionContext) => unknown;
 type PromptResult = { message: { customType: string; content: string; display: false; attribution: "agent" } } | undefined;
 type ToolResult = { additionalContext?: string } | undefined;
 
@@ -48,14 +47,13 @@ function projectDir(config: string): string {
 }
 
 function gate(cwd = "/tmp/todo-ng-planning-tests") {
-	const handlers = new Map<string, Handler[]>();
-	const pi = {
-		on: (name: string, handler: Handler) => handlers.set(name, [...(handlers.get(name) ?? []), handler]),
-		logger: { warn: () => {} },
-	} as unknown as ExtensionAPI;
-	registerPlanning(pi);
+	const handlers: HostHandlers = new Map();
+	registerPlanning(stubExtensionApi({ on: collectInto(handlers), events: new EventBus(), logger: hostLogger() }));
 	const manager = SessionManager.inMemory("/tmp/todo-ng-planning-tests");
-	const edit = new EditTool({ cwd } as unknown as ToolSession, "sloppy");
+	const edit = new EditTool(
+		{ cwd, hasUI: false, getSessionFile: () => null, getSessionSpawns: () => null, settings: Settings.isolated() },
+		"sloppy",
+	);
 	const session = { ...hostSession(manager), getToolByName: (name: string) => (name === "edit" ? edit : undefined) };
 	const agentId = `planning-gate-${crypto.randomUUID()}`;
 	const ref = AgentRegistry.global().register({
@@ -65,11 +63,7 @@ function gate(cwd = "/tmp/todo-ng-planning-tests") {
 		session: Object.setPrototypeOf(session, AgentSession.prototype) as AgentSession,
 	});
 	registered.push({ id: agentId, ref });
-	const ctx = {
-		cwd,
-		sessionManager: manager,
-		agent: { id: agentId, kind: "main" },
-	} as unknown as ExtensionContext;
+	const ctx = stubExtensionContext({ cwd, sessionManager: manager, model: undefined, agent: mainAgent(agentId) });
 	const emit = async (name: string, event: Record<string, unknown>): Promise<unknown> => {
 		let last: unknown;
 		for (const handler of handlers.get(name) ?? []) last = (await handler(event, ctx)) ?? last;

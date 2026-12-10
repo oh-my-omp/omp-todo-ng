@@ -6,6 +6,7 @@ import type { AgentToolResult } from "@oh-my-pi/pi-agent-core";
 import { ChangeJournal } from "@oh-my-pi/pi-coding-agent/commit/selective/journal";
 import { MAIN_AGENT_ID } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import { stubExtensionContext } from "../omomp-shared/host-stub.ts";
 import { foldBranch } from "../src/branch.ts";
 import { liveState, type TodoSession } from "../src/commit.ts";
 import { saveTodoEdit } from "../src/edit.ts";
@@ -296,7 +297,7 @@ describe("transition guard order", () => {
 	test("acceptance guards run before the commit guard and receive the call's signal and extension context", async () => {
 		const repo = await repository();
 		const signal = new AbortController().signal;
-		const host = { cwd: repo } as unknown as TodoEnv["host"];
+		const host = stubExtensionContext({ cwd: repo });
 		const seen: unknown[] = [];
 		const refusing: TransitionGuard = {
 			name: "acceptance",

@@ -3,24 +3,18 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
-import {
-	AgentSession,
-	type ExtensionAPI,
-	type ExtensionContext,
-	type ExtensionEvent,
-	type MessageRenderer,
-	Settings,
-} from "@oh-my-pi/pi-coding-agent";
+import { AgentSession, type ExtensionContext, type ExtensionUIContext, type MessageRenderer, Settings } from "@oh-my-pi/pi-coding-agent";
+import { createNoOpUIContext as createNoOpExtensionUI } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/noop-ui-context";
 import { createNoOpUIContext } from "@oh-my-pi/pi-coding-agent/extensibility/utils";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { printRows } from "@oh-my-pi/pi-coding-agent/ui/print-rows";
-import { termOf } from "@oh-my-pi/pi-coding-agent/ui/styles/messages/fill";
 import { resolveChildren, type UiNode } from "@oh-my-pi/pi-tui";
 import { enterCompactionBarrier, releaseCompactionBarrier } from "../omomp-shared/compact-handoff.ts";
+import { stubExtensionApi, stubExtensionContext } from "../omomp-shared/host-stub.ts";
 import { contextMessages, continuation, registerReminders, renderReminder } from "../src/reminders.ts";
 import { runTodo } from "../src/tool.ts";
-import { hostSession, runPersisted } from "./host.ts";
+import { collectInto, type HostHandlers, hostLogger, hostSession, inertTimer, mainAgent, renderersInto, runPersisted } from "./host.ts";
+import { paintRows } from "./paint.ts";
 
 const valid = {
 	goal: { title: "Ship it", summary: "m", acceptance: "d" },
@@ -120,7 +114,7 @@ describe("cut-off reminder", () => {
 		registered.push({ id: agentId, ref });
 		await runPersisted(host, valid);
 
-		const handlers = new Map<string, ((event: ExtensionEvent, ctx: ExtensionContext) => unknown)[]>();
+		const handlers: HostHandlers = new Map();
 		const renderers = new Map<string, MessageRenderer>();
 		const commands = new Map<string, (args: string, ctx: ExtensionContext) => Promise<void>>();
 		const statuses: StatusWrite[] = [];
@@ -129,49 +123,60 @@ describe("cut-off reminder", () => {
 		const sent: { readonly customType: string; readonly content: string; readonly details: unknown }[] = [];
 		const warnings: string[] = [];
 		const timers = new Map<Timer, () => void>();
-		let nextTimer = 0;
 
-		const pi = {
-			on: (name: string, handler: (event: ExtensionEvent, ctx: ExtensionContext) => unknown) => {
-				handlers.set(name, [...(handlers.get(name) ?? []), handler]);
-			},
-			registerMessageRenderer: (type: string, renderer: MessageRenderer) => {
-				renderers.set(type, renderer);
-			},
-			registerShortcut: () => {},
-			registerCommand: (name: string, command: { handler: (args: string, ctx: ExtensionContext) => Promise<void> }) => {
-				commands.set(name, command.handler);
-			},
-			sendMessage: (msg: { readonly customType: string; readonly content: string; readonly details: unknown }) => {
-				sent.push(msg);
-			},
-			logger: { warn: (message: string) => warnings.push(message) },
-		} as unknown as ExtensionAPI;
+		registerReminders(
+			stubExtensionApi({
+				on: collectInto(handlers),
+				registerMessageRenderer: renderersInto(renderers),
+				registerShortcut: () => {},
+				registerCommand: (name: string, command: { readonly handler: (args: string, ctx: ExtensionContext) => Promise<void> }) => {
+					commands.set(name, command.handler);
+				},
+				sendMessage: (message) => {
+					if (typeof message === "string" || message.customType === undefined || typeof message.content !== "string") {
+						throw new Error("Expected a structured cut-off reminder");
+					}
+					sent.push({ customType: message.customType, content: message.content, details: message.details });
+				},
+				logger: hostLogger((message) => {
+					warnings.push(message);
+				}),
+			}),
+		);
 
-		registerReminders(pi);
-
-		const ctx = {
-			cwd,
-			agent: { id: agentId, kind: "main" },
-			sessionManager: manager,
-			hasUI: options.ui === true,
-			ui: {
-				setStatus: (key: string, text: string | undefined) => statuses.push({ key, text }),
-				setWidget: (...args: unknown[]) => widgets.push(args),
+		const ui: ExtensionUIContext = Object.assign(
+			createNoOpExtensionUI(() => false),
+			{
+				setStatus: (key: string, text: string | undefined) => {
+					statuses.push({ key, text });
+				},
+				setWidget: (...args: unknown[]) => {
+					widgets.push(args);
+				},
 				getEditorText: () => "",
-				notify: (message: string, type?: string) => notices.push({ message, type }),
-			},
+				notify: (message: string, type?: string) => {
+					notices.push({ message, type });
+				},
+			} satisfies Partial<ExtensionUIContext>,
+		);
+		const ctx = stubExtensionContext({
+			cwd,
+			agent: mainAgent(agentId),
+			sessionManager: manager,
+			model: undefined,
+			hasUI: options.ui === true,
+			ui,
 			isIdle: () => true,
 			hasPendingMessages: () => false,
-			setTimeout: (cb: () => void) => {
-				const handle = ++nextTimer as unknown as Timer;
-				timers.set(handle, cb);
+			setTimeout: (callback, _ms, ...args) => {
+				const handle = inertTimer();
+				timers.set(handle, () => callback(...args));
 				return handle;
 			},
-			clearTimer: (handle: Timer) => {
+			clearTimer: (handle) => {
 				timers.delete(handle);
 			},
-		} as unknown as ExtensionContext;
+		});
 
 		for (const handler of handlers.get("agent_end") ?? []) {
 			await handler(
@@ -179,7 +184,7 @@ describe("cut-off reminder", () => {
 					type: "agent_end",
 					willContinue: false,
 					messages: [{ role: "assistant", stopReason: "error", content: [], timestamp: now, ...options.stop }],
-				} as unknown as ExtensionEvent,
+				},
 				ctx,
 			);
 		}
@@ -188,6 +193,11 @@ describe("cut-off reminder", () => {
 
 	function nodesIn(value: unknown): UiNode[] {
 		return resolveChildren(value)().flatMap((child) => [child, ...nodesIn(child.children())]);
+	}
+
+	function termOf(node: UiNode): unknown {
+		const props = node.props();
+		return "term" in props ? props.term : undefined;
 	}
 
 	function checklistOf(value: unknown): UiNode<"checklist"> {
@@ -254,12 +264,12 @@ describe("cut-off reminder", () => {
 		});
 		const list = checklistOf(reminder);
 		expect(list.props().role).toBe("omp.notice.todo");
-		expect(termOf<{ box: { icon: string; header: string }; severity: string; leadingSpace: boolean }>(list)).toMatchObject({
+		expect(termOf(list)).toMatchObject({
 			box: { icon: "status.warning", header: "2 incomplete todos - reminder 2/3" },
 			severity: "warning",
 			leadingSpace: true,
 		});
-		const rows = printRows(() => reminder, 80);
+		const rows = paintRows(() => reminder, 80);
 		const plain = rows.map((row) => Bun.stripANSI(row));
 		expect(plain[0]).toBe("");
 		expect(plain.slice(1).every((row) => Bun.stringWidth(row) === 80)).toBe(true);
@@ -293,7 +303,7 @@ describe("cut-off reminder", () => {
 		try {
 			const list = render();
 			expect(list.props().note).toBe("提醒 1/3");
-			expect(termOf<{ box: { header: string } }>(list).box?.header).toBe("2 个待办未完成 - 提醒 1/3");
+			expect(termOf(list)).toMatchObject({ box: { header: "2 个待办未完成 - 提醒 1/3" } });
 		} finally {
 			process.env.OMOMP_LANG = "en";
 		}
