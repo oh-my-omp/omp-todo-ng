@@ -8,6 +8,7 @@
 		"host-probe.ts",
 		"host-stub.ts",
 		"i18n.ts",
+		"omp-trace.ts",
 		"tern-plugin.ts",
 		"todo-read.ts",
 		"tool-entry.ts"
