@@ -2,7 +2,7 @@ import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AgentSession, Settings, type ToolCallEventResult } from "@oh-my-pi/pi-coding-agent";
+import { AgentSession, type ExtensionAgentIdentity, Settings, type ToolCallEventResult } from "@oh-my-pi/pi-coding-agent";
 import { EditTool } from "@oh-my-pi/pi-coding-agent/edit";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
@@ -13,7 +13,7 @@ import { saveTodoEdit } from "../src/edit.ts";
 import { formatClock, formatDateTime } from "../src/format.ts";
 import { PLANNING_SOURCE, registerPlanning } from "../src/planning.ts";
 import { runTodo } from "../src/tool.ts";
-import { collectInto, type HostHandlers, hostLogger, hostSession, mainAgent, runPersisted } from "./host.ts";
+import { collectInto, type HostHandlers, hostLogger, hostSession, mainAgent, runPersisted, subAgent } from "./host.ts";
 
 type PromptResult = { message: { customType: string; content: string; display: false; attribution: "agent" } } | undefined;
 type ToolResult = { additionalContext?: string } | undefined;
@@ -46,7 +46,11 @@ function projectDir(config: string): string {
 	return dir;
 }
 
-function gate(cwd = "/tmp/todo-ng-planning-tests") {
+function gate(
+	cwd = "/tmp/todo-ng-planning-tests",
+	identity: (id: string) => ExtensionAgentIdentity = mainAgent,
+	enabled: readonly string[] = ["edit", "todo"],
+) {
 	const handlers: HostHandlers = new Map();
 	registerPlanning(stubExtensionApi({ on: collectInto(handlers), events: new EventBus(), logger: hostLogger() }));
 	const manager = SessionManager.inMemory("/tmp/todo-ng-planning-tests");
@@ -54,16 +58,21 @@ function gate(cwd = "/tmp/todo-ng-planning-tests") {
 		{ cwd, hasUI: false, getSessionFile: () => null, getSessionSpawns: () => null, settings: Settings.isolated() },
 		"sloppy",
 	);
-	const session = { ...hostSession(manager), getToolByName: (name: string) => (name === "edit" ? edit : undefined) };
+	const session = {
+		...hostSession(manager),
+		getToolByName: (name: string) => (name === "edit" ? edit : undefined),
+		getEnabledToolNames: () => [...enabled],
+	};
 	const agentId = `planning-gate-${crypto.randomUUID()}`;
+	const agent = identity(agentId);
 	const ref = AgentRegistry.global().register({
 		id: agentId,
 		displayName: "Planning gate",
-		kind: "main",
+		kind: agent.kind,
 		session: Object.setPrototypeOf(session, AgentSession.prototype) as AgentSession,
 	});
 	registered.push({ id: agentId, ref });
-	const ctx = stubExtensionContext({ cwd, sessionManager: manager, model: undefined, agent: mainAgent(agentId) });
+	const ctx = stubExtensionContext({ cwd, sessionManager: manager, model: undefined, agent });
 	const emit = async (name: string, event: Record<string, unknown>): Promise<unknown> => {
 		let last: unknown;
 		for (const handler of handlers.get(name) ?? []) last = (await handler(event, ctx)) ?? last;
@@ -210,6 +219,50 @@ describe("planning gate", () => {
 		const result = await call("edit", { input: "x" });
 		expect(result?.block).toBe(true);
 		expect(result?.reason).toContain(`Project config ${join(cwd, ".omp", "todo-ng.json")} is invalid: is not valid JSON`);
+	});
+});
+
+describe("planning scope", () => {
+	const role = (name: string) => (id: string) => subAgent(id, name);
+
+	test.each(["flow:worker", "task:readonly", "mentor:default", "swarm:orchestrator"])(
+		"a %s subagent with edit gets no planning reminder and edits on an empty list",
+		async (name) => {
+			const { call, prompt, afterTool } = gate(undefined, role(name), ["read", "edit"]);
+			expect(await prompt()).toBeUndefined();
+			expect(await afterTool("read")).toBeUndefined();
+			expect(await call("edit", { input: "x" })).toBeUndefined();
+		},
+	);
+
+	test("a flow:worker edits even while the project config is invalid", async () => {
+		const { call } = gate(projectDir("{ not json"), role("flow:worker"), ["read", "edit"]);
+		expect(await call("edit", { input: "x" })).toBeUndefined();
+	});
+
+	test("a session without edit gets no planning reminder", async () => {
+		const { prompt, afterTool } = gate(undefined, mainAgent, ["read", "todo"]);
+		expect(await prompt()).toBeUndefined();
+		expect(await afterTool("read")).toBeUndefined();
+	});
+
+	test("a main session whose todo tool is disabled is neither reminded nor gated", async () => {
+		const { call, prompt } = gate(undefined, mainAgent, ["read", "edit"]);
+		expect(await prompt()).toBeUndefined();
+		expect(await call("edit", { input: "x" })).toBeUndefined();
+	});
+
+	test("an edit-capable task subagent is reminded and gated before its todo is restored", async () => {
+		const { call, prompt } = gate(undefined, role("task:mid"), ["read", "edit"]);
+		expect((await prompt())?.message.content).toContain(INIT_BLOCK);
+		expect((await call("edit", { input: "x" }))?.reason).toStartWith(INIT_BLOCK);
+		const fresh = gate(undefined, role("task:mid"), ["read", "edit"]);
+		expect((await fresh.afterTool("read"))?.additionalContext).toContain(INIT_BLOCK);
+	});
+
+	test("a subagent whose todo is not restored under effects.editGate false gets no planning reminder", async () => {
+		const { prompt } = gate(projectDir(JSON.stringify({ effects: { editGate: false } })), role("task:mid"), ["read", "edit"]);
+		expect(await prompt()).toBeUndefined();
 	});
 });
 

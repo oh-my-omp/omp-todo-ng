@@ -16,6 +16,7 @@ import { dueAt, elapsedOf, OVERTIME_TYPE, overtimeDetailsSchema } from "./state.
 type DeadlineBinding = {
 	readonly ctx: ExtensionContext;
 	readonly session: AgentSession;
+	run: "working" | "settled";
 	timer?: { readonly handle: Timer; readonly deadline: number };
 };
 
@@ -78,7 +79,7 @@ export function registerOvertime(pi: ExtensionAPI): void {
 		pending.clear();
 	};
 	const reschedule = (binding: DeadlineBinding): void => {
-		if (active !== binding) return;
+		if (active !== binding || binding.run === "settled") return;
 		if (isCompacting(binding.session.sessionManager)) {
 			deferDuringCompaction(binding.session.sessionManager, "omp-todo-ng:overtime", () => changed());
 			return;
@@ -158,7 +159,7 @@ export function registerOvertime(pi: ExtensionAPI): void {
 		stop();
 		const session = sessionOf(ctx.agent.id);
 		if (session === undefined) return;
-		const binding: DeadlineBinding = { ctx, session };
+		const binding: DeadlineBinding = { ctx, session, run: "working" };
 		active = binding;
 		reschedule(binding);
 	};
@@ -168,8 +169,12 @@ export function registerOvertime(pi: ExtensionAPI): void {
 	pi.on("session_tree", (_event, ctx) => start(ctx));
 	pi.on("before_agent_start", (_event, ctx) => {
 		const session = sessionOf(ctx.agent.id);
-		if (active?.session !== session) start(ctx);
-		else changed();
+		if (active === undefined || active.session !== session) {
+			start(ctx);
+			return;
+		}
+		active.run = "working";
+		changed();
 	});
 	pi.on("tool_result", (event) => {
 		if (event.toolName === "ask" || event.toolName === "todo") changed();
@@ -178,7 +183,15 @@ export function registerOvertime(pi: ExtensionAPI): void {
 		if (event.message.role === "toolResult" && (event.message.toolName === "ask" || event.message.toolName === "todo")) changed();
 	});
 	pi.on("turn_end", () => changed());
-	pi.on("agent_end", () => changed());
+	pi.on("agent_end", (event, ctx) => {
+		const binding = active;
+		if (binding === undefined || event.willContinue === true || ctx.agent.kind !== "sub" || binding.session !== sessionOf(ctx.agent.id)) {
+			changed();
+			return;
+		}
+		binding.run = "settled";
+		cancelTimer(binding);
+	});
 	pi.on("turn_start", () => deltas.turnStarted());
 	pi.on("session_shutdown", stop);
 }

@@ -6,7 +6,8 @@ import { liveState } from "./commit.ts";
 import { errorText } from "./errors.ts";
 import { currentTimeLine, formatCompactView, formatFullView, type OvertimeView } from "./format.ts";
 import { worktreeScope } from "./git.ts";
-import { projectConfigProblem, readProjectConfig } from "./project-config.ts";
+import { type ProjectConfigState, projectConfigProblem, readProjectConfig } from "./project-config.ts";
+import { tracksTodo } from "./scope.ts";
 import { parentCwdOf, sessionOf } from "./session.ts";
 import { readSettings } from "./settings.ts";
 import {
@@ -26,7 +27,7 @@ const INIT_REMINDER =
 	"Todo is empty. Work phase (this request changes files, config, git or external state): before the first change, call todo with goal ({ title, summary, acceptance }) and add ([{ phase, title, detail, minutes }]) for every step. Estimate each item in positive integer minutes (<= leafMaxMinutes, default 60). edit is blocked until todo succeeds and the list has items. Non-work phase (discussion, investigation, explanation, answering questions): no todo.";
 
 const CLOSED_REMINDER =
-	"Every item of this todo round is completed or abandoned, so the round is over. Work phase (this request changes files, config, git or external state): before the next change, start a new todo with goal ({ title, summary, acceptance }) and add ([{ phase, title, detail, minutes }]) for every step; it replaces the finished round, whose goal and items are not carried over. edit is blocked until the new round has open items. Non-work phase (discussion, investigation, explanation, answering questions): no todo.";
+	"Every item of this todo round is completed or abandoned, so the round is over. Work phase (this request changes files, config, git or external state): before the next change, start a new todo with goal ({ title, summary, acceptance }) and add ([{ phase, title, detail, minutes }]) for every step; it replaces the finished round, whose goal and items are not carried over. edit is blocked until the new round has open items. A small follow-up fix needs only one todo call with a goal and a single item, placed before the edit in the same message. Non-work phase (discussion, investigation, explanation, answering questions): no todo.";
 
 function noOpenItems(state: TodoNgState): string | undefined {
 	const round = roundOf(state);
@@ -106,11 +107,12 @@ function overdueKeys(state: TodoNgState, now: number, waits: readonly AskWait[],
 	);
 }
 
-function momentOf(session: AgentSession, cwd: string): Moment {
+const QUIET = { warn: () => {} };
+
+function momentOf(session: AgentSession, project: ProjectConfigState): Moment {
 	const now = Date.now();
 	const facts = branchFacts(session.sessionManager);
 	const state = liveState(session);
-	const project = readProjectConfig({ warn: () => {} }, cwd);
 	const overtime: OvertimeView = {
 		enabled: project.kind === "ok" && project.config.effects.overtime,
 		warned: facts.overtimeWarned,
@@ -172,7 +174,9 @@ export function registerPlanning(pi: ExtensionAPI): void {
 		if (event.reason === "revive") return;
 		try {
 			const session = ownSession(ctx);
-			const moment = momentOf(session, ctx.cwd);
+			const project = readProjectConfig(QUIET, ctx.cwd);
+			if (!tracksTodo(session, ctx.agent, project)) return;
+			const moment = momentOf(session, project);
 			const { planning } = moment.facts;
 			const reminder = !planning.recovered
 				? recovery(moment)
@@ -203,7 +207,9 @@ export function registerPlanning(pi: ExtensionAPI): void {
 					return undefined;
 				}
 				case "edit": {
+					const session = ownSession(ctx);
 					const project = readProjectConfig(pi.logger, ctx.cwd);
+					if (!tracksTodo(session, ctx.agent, project)) return undefined;
 					switch (project.kind) {
 						case "invalid":
 							return { block: true, reason: `${projectConfigProblem(project)}. Fix the file before retrying edit.` };
@@ -215,7 +221,6 @@ export function registerPlanning(pi: ExtensionAPI): void {
 							throw new Error(`Unexpected project config state: ${String(unreachable)}`);
 						}
 					}
-					const session = ownSession(ctx);
 					const reason = noOpenItems(pending.get(session.sessionManager) ?? liveState(session));
 					if (reason === undefined || writesOnlyLocalUrls(session, event.input)) return undefined;
 					return { block: true, reason };
@@ -236,7 +241,9 @@ export function registerPlanning(pi: ExtensionAPI): void {
 		settled(ctx);
 		try {
 			const session = ownSession(ctx);
-			const moment = momentOf(session, ctx.cwd);
+			const project = readProjectConfig(QUIET, ctx.cwd);
+			if (!tracksTodo(session, ctx.agent, project)) return undefined;
+			const moment = momentOf(session, project);
 			const { planning } = moment.facts;
 			const sameOverdue = Bun.deepEquals(moment.overdue, batchOverdue ?? planning.deliveredOverdue);
 			let reminder: Reminder | undefined;

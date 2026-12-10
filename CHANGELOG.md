@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Changed
+
+- The finished-round reminder, also the reason of its `edit` block, now says that a small follow-up fix needs only one `todo` call with a goal and a single item, placed before the `edit` in the same message.
+
+### Fixed
+
+- Planning reminders, the `edit` gate and subagent `todo` restoration act only in sessions that track todo: `edit` and `todo` both enabled, or an edit-capable subagent whose `todo` is restored. Stateless subagent roles (`flow:*`, `task:free`, `task:readonly`, `mentor:default`, `swarm:orchestrator`, `ssot:reviewer`), sessions without `edit` and main sessions without `todo` no longer receive `omp-todo-ng/planning` reminders or get `todo` restored, and a `flow:worker`'s first `edit` is no longer blocked, also under an invalid `.omp/todo-ng.json`.
+- A subagent's overtime timer is disarmed when its run ends (yield, abort or error: `agent_end` without `willContinue`) and re-armed at its next `before_agent_start`, so a finished worker kept in the host's idle pool no longer receives `SERIOUS: todo item … overdue` warnings minutes after it yielded. Main sessions and paused runs keep their timers.
+
 ## [0.4.10] - 2026-12-10
 
 ### Fixed

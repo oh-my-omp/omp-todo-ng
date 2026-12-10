@@ -30,8 +30,8 @@ export function mainAgent(id: string): ExtensionAgentIdentity {
 	return { kind: "main", id, name: "main", depth: 0 };
 }
 
-export function subAgent(id: string): ExtensionAgentIdentity {
-	return { kind: "sub", id, name: "task", depth: 1 };
+export function subAgent(id: string, name = "task"): ExtensionAgentIdentity {
+	return { kind: "sub", id, name, depth: 1 };
 }
 
 export function hostLogger(warn: ExtensionAPI["logger"]["warn"] = () => {}): ExtensionAPI["logger"] {

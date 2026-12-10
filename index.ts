@@ -10,9 +10,10 @@ import { errorText } from "./src/errors.ts";
 import { renderTodoCall, renderTodoResult } from "./src/native.ts";
 import { registerOvertime } from "./src/overtime.ts";
 import { registerPlanning } from "./src/planning.ts";
-import { readProjectConfig } from "./src/project-config.ts";
+import { type ProjectConfigState, readProjectConfig } from "./src/project-config.ts";
 import { registerReminders } from "./src/reminders.ts";
 import { registerReviewApi } from "./src/review-api.ts";
+import { tracksTodo } from "./src/scope.ts";
 import { parentCwdOf, sessionOf } from "./src/session.ts";
 import { readSettings } from "./src/settings.ts";
 import { initializeTernPlugin } from "./src/tern-plugin-install.ts";
@@ -55,9 +56,9 @@ async function executeTodo(session: AgentSession, params: unknown, ctx: Extensio
 	});
 }
 
-async function restoreTodo(session: AgentSession, ctx: ExtensionContext): Promise<void> {
+async function restoreTodo(session: AgentSession, ctx: ExtensionContext, project: ProjectConfigState): Promise<void> {
 	const enabled = session.getEnabledToolNames();
-	if (!enabled.includes("edit") || enabled.includes(TOOL_NAME)) return;
+	if (enabled.includes(TOOL_NAME) || !tracksTodo(session, ctx.agent, project)) return;
 	if (session.getAllToolNames().includes(TOOL_NAME)) {
 		await session.setActiveToolsByName(canonicalToolOrder(session.getAllToolInfos(), [...enabled, TOOL_NAME]));
 		return;
@@ -81,9 +82,7 @@ function guardSubagent(ctx: ExtensionContext): void {
 	guardedSessions.add(session);
 	session.agent.addBeforeModelCallHook(async () => {
 		try {
-			const project = readProjectConfig(logger, ctx.cwd);
-			if (project.kind === "ok" && !project.config.effects.editGate) return;
-			await restoreTodo(session, ctx);
+			await restoreTodo(session, ctx, readProjectConfig(logger, ctx.cwd));
 		} catch (error) {
 			logger.warn("todo-ng could not install todo", { error: errorText(error) });
 		}
