@@ -24,7 +24,7 @@ function unwrap<T>(result: TernResult<T>): T {
 	throw new Error(result.error.message);
 }
 
-async function readBundle(): Promise<Bundle> {
+export async function readBundle(): Promise<Bundle> {
 	const manifest = unwrap(await readPluginManifest(BUNDLE_DIR, ID));
 	if (manifest.version === undefined) {
 		throw new Error(tr("Bundled Tern manifest declares no version.", "内置 Tern 清单没有声明版本。"));
