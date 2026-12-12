@@ -78,6 +78,14 @@ export function explainAction(id: string): string {
 	return `todo-ng.explain:${id}`;
 }
 
+/**
+ * The label of a `/todo-ng` panel button. A terminal paints no `tone` on rows or text, so there the selected label
+ * carries the accent itself; Tern paints the selected `omp.btn` row from its tone and keeps the label plain.
+ */
+export function buttonLabel(text: string, selected: boolean): JSXNode {
+	return node("text", { spans: [selected && !nativeRendering() ? { t: text, s: "accent" } : { t: text }] });
+}
+
 export function describeSnapshot(snapshot: TodoNgSnapshot, editable = false, selectedId?: string): JSXNode[] {
 	const body: JSXNode[] = [
 		goalKv(snapshot.goal),
@@ -89,6 +97,7 @@ export function describeSnapshot(snapshot: TodoNgSnapshot, editable = false, sel
 		for (const phase of snapshot.phases) {
 			for (const item of phase.items) {
 				const label = `${tr("Edit explanation", "编辑说明")}: ${forDisplay(item.title)}`;
+				const selected = selectedId === item.id;
 				body.push(
 					node(
 						"row",
@@ -96,8 +105,8 @@ export function describeSnapshot(snapshot: TodoNgSnapshot, editable = false, sel
 							role: "omp.btn",
 							actions: { click: explainAction(item.id) },
 							title: label,
-							tone: selectedId === item.id ? "accent" : undefined,
-							children: node("text", { text: label }),
+							tone: selected ? "accent" : undefined,
+							children: buttonLabel(label, selected),
 						},
 						explainAction(item.id),
 					),

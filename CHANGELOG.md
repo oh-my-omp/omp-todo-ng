@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- The "Todo NG editor requires an interactive UI." message is drawn in the warning color in a terminal and in Tern, as documented; it had shown in the assistant's text color, because neither host paints a `tone` on text ([#162](https://github.com/oh-my-omp/omp-todo-ng/issues/162)).
+- In a terminal, the `/todo-ng` panel draws its selected button (Edit goal, an Edit explanation or Close) in the accent color, so Tab and the arrow keys show which entry Enter opens; the terminal had drawn every button alike. Tern keeps its highlighted button ([#162](https://github.com/oh-my-omp/omp-todo-ng/issues/162)).
+
 ## [0.4.11] - 2026-12-11
 
 ### Changed
