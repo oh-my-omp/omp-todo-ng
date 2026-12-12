@@ -101,7 +101,7 @@ function gate(
 }
 
 function sloppyEdit(...paths: string[]): { input: string } {
-	return { input: paths.map((path) => `*** Edit File: ${path}\n*** Find\nold\n*** Replace\nnew\n`).join("") };
+	return { input: paths.map((path) => `@@:open ${path}\n@@:find\nold\n@@:rep\nnew\n`).join("") };
 }
 
 const INIT_BLOCK = "Todo is empty.";
