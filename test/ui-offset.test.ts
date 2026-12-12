@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { isUiNode, type JSXNode, type UiNode } from "@oh-my-pi/pi-tui";
+import { isUiNode, type JSXNode, setNativeRenderingForTest, type UiNode } from "@oh-my-pi/pi-tui";
 import { liveState } from "../src/commit.ts";
 import { type SnapshotItem, type TodoNgSnapshot, toSnapshot } from "../src/state.ts";
 import {
@@ -154,12 +154,12 @@ describe("HUD", () => {
 });
 
 describe("ui unavailable", () => {
-	test("its message renders as one warning text node", () => {
+	test("its message renders as one text node styled as a warning", () => {
 		const view = nodeOf(uiUnavailableNode());
-		expect({ kind: view.kind, role: propsOf(view).role, tone: propsOf(view).tone }).toEqual({
+		expect({ kind: view.kind, role: propsOf(view).role, spans: propsOf(view).spans }).toEqual({
 			kind: "text",
 			role: "todo-ng.ui-unavailable",
-			tone: "warning",
+			spans: [{ t: "Todo NG editor requires an interactive UI.", s: "warning" }],
 		});
 	});
 
@@ -167,10 +167,13 @@ describe("ui unavailable", () => {
 		const before = process.env.OMOMP_LANG;
 		try {
 			process.env.OMOMP_LANG = "zh";
-			const zh = propsOf(nodeOf(uiUnavailableNode())).text;
+			const zh = propsOf(nodeOf(uiUnavailableNode())).spans;
 			process.env.OMOMP_LANG = "en";
-			const en = propsOf(nodeOf(uiUnavailableNode())).text;
-			expect([zh, en]).toEqual(["Todo NG 编辑器需要交互式界面。", "Todo NG editor requires an interactive UI."]);
+			const en = propsOf(nodeOf(uiUnavailableNode())).spans;
+			expect([zh, en]).toEqual([
+				[{ t: "Todo NG 编辑器需要交互式界面。", s: "warning" }],
+				[{ t: "Todo NG editor requires an interactive UI.", s: "warning" }],
+			]);
 		} finally {
 			if (before === undefined) delete process.env.OMOMP_LANG;
 			else process.env.OMOMP_LANG = before;
@@ -264,6 +267,24 @@ describe("panel view", () => {
 		card.handlers.onAction?.("close", event("close"));
 		const expected: PanelChoice[] = [{ kind: "goal" }, ...ids.map((id): PanelChoice => ({ kind: "explain", id })), { kind: "close" }];
 		expect(choices).toEqual(expected);
+	});
+
+	test("in a terminal the selected button's label carries the accent; Tern draws the selection from the row tone", () => {
+		const fx = fixture(`${DIR}/panel-accent-${process.pid}`);
+		fillBranch(fx.raw, 600);
+		const first = toSnapshot(liveState(fx.session)).phases.flatMap((phase) => phase.items)[0];
+		if (first === undefined) throw new Error("fixture has no todo item");
+		const card = nodeOf(panelView(fx.session, 0, () => {}));
+		const accented = (): string[] => [...drawn(card).matchAll(/\{"t":"([^"]*)","s":"accent"\}/g)].map((match) => match[1] ?? "");
+		expect(accented()).toEqual(["Edit goal"]);
+		card.handlers.onKey?.({ id: "down", kind: "press", raw: "" });
+		expect(accented()).toEqual([`Edit explanation: ${first.title}`]);
+		setNativeRenderingForTest(true);
+		try {
+			expect(accented()).toEqual([]);
+		} finally {
+			setNativeRenderingForTest(false);
+		}
 	});
 
 	test("the first entry activates the goal editor", () => {
