@@ -129,6 +129,28 @@ async function ternOne(screen: TernScreen, selector: string): Promise<TernComput
 	return element;
 }
 
+/** Whether a computed `transform` leaves its element unscaled and less than a pixel off its place. */
+function atRest(transform: string): boolean {
+	if (transform === "none") return true;
+	const matrix = /^matrix\(([^)]*)\)$/.exec(transform)?.[1]?.split(",").map(Number);
+	if (matrix?.length !== 6) return false;
+	const [a, b, c, d, e, f] = matrix as [number, number, number, number, number, number];
+	return a === 1 && b === 0 && c === 0 && d === 1 && Math.abs(e) < 1 && Math.abs(f) < 1;
+}
+
+/** The one element of `selector` once it is mounted and its opening animation is over: until then the animation's transform scales its rect. */
+async function ternAtRest(screen: TernScreen, selector: string): Promise<TernComputedNode> {
+	const deadline = Date.now() + 5_000;
+	const settled = async (): Promise<boolean> => {
+		const found = await screen.dump(selector);
+		return found.length === 1 && atRest(found[0]?.transform ?? "");
+	};
+	while (!(await settled()) && Date.now() < deadline) await Bun.sleep(100);
+	const element = await ternOne(screen, selector);
+	assert.ok(atRest(element.transform), `${selector} is still transformed (${element.transform}) 5s after it opened`);
+	return element;
+}
+
 /** A session file of omp's JSONL format holding one exchange and the three notices the plugin posts. */
 function noticesSession(cwd: string): string {
 	const at = (minute: number): Date => new Date(2026, 11, 12, 9, minute, 0);
@@ -311,8 +333,6 @@ export default defineUiE2eSuite({
 				{ kind: "tern-css", name: "todo-ng", file: "tern/todo-ng.css" },
 				...PLAN_STEPS,
 				{ kind: "tern-click", selector: '[data-role="todo-ng.disclosure"] > [role="button"]' },
-				// Runs Tern's clock past the popover's 0.32s opening animation.
-				{ kind: "wait", ms: 600 },
 			],
 			// The widget is not among the surfaces `plugins expect` reads; the assertions find it in the tree.
 			activationMarkers: [PLAN_REPLY],
@@ -336,7 +356,8 @@ export default defineUiE2eSuite({
 				const visual = await ternText(screen, '[data-role="todo-ng.visual"] > button > *', FIRST_ITEM);
 				assert.ok(visual.computed.rect[0] >= pill.rect[0], "the pill's visible label sits outside the pill");
 
-				const popover = await ternOne(screen, '[data-role="todo-ng.popover"]');
+				// The popover opens with Tern's sf-ck-sheet animation from scale(0.98); a loaded machine may not have painted past it yet.
+				const popover = await ternAtRest(screen, '[data-role="todo-ng.popover"]');
 				const [x, y, width, height] = popover.rect;
 				assert.ok(popover.visible && height > 0, "the popover is not shown");
 				assert.ok(Math.abs(width - 360) <= 1, `the popover is ${width}px wide, not 360px`);
