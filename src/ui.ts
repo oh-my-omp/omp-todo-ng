@@ -4,7 +4,7 @@ import { tr } from "../omomp-shared/i18n.ts";
 import { type HostListSession, liveState } from "./commit.ts";
 import { saveTodoEdit, type TodoEditResult } from "./edit.ts";
 import { errorText } from "./errors.ts";
-import { describeSnapshot, describeTodoHud, explainAction, type HudHandlers } from "./native.ts";
+import { buttonLabel, describeSnapshot, describeTodoHud, explainAction, type HudHandlers } from "./native.ts";
 import { node } from "./node.ts";
 import { sessionOf } from "./session.ts";
 import { type TodoGoal, type TodoNgSnapshot, toSnapshot } from "./state.ts";
@@ -154,6 +154,8 @@ export function panelView(session: HostListSession, start: number, done: (choice
 		selected.set(stepSelection(panelSize(snapshot()), selected.peek(), step));
 	};
 	const accent = (chosen: () => boolean) => () => (chosen() ? "accent" : undefined);
+	const onGoal = (): boolean => current() === 0;
+	const onClose = (): boolean => current() === panelSize(snapshot()) - 1;
 
 	return node("card", {
 		role: "todo-ng.panel",
@@ -198,8 +200,8 @@ export function panelView(session: HostListSession, start: number, done: (choice
 			node("row", {
 				role: "omp.btn",
 				actions: { click: PANEL_GOAL_ACT },
-				tone: accent(() => current() === 0),
-				children: node("text", { text: tr("Edit goal", "编辑目标") }),
+				tone: accent(onGoal),
+				children: () => buttonLabel(tr("Edit goal", "编辑目标"), onGoal()),
 			}),
 			() => describeSnapshot(snapshot(), true, itemIds(snapshot())[current() - 1]),
 			node("text", {
@@ -209,8 +211,8 @@ export function panelView(session: HostListSession, start: number, done: (choice
 			node("row", {
 				role: "omp.btn",
 				actions: { click: PANEL_CLOSE_ACT },
-				tone: accent(() => current() === panelSize(snapshot()) - 1),
-				children: node("text", { text: tr("Close", "关闭") }),
+				tone: accent(onClose),
+				children: () => buttonLabel(tr("Close", "关闭"), onClose()),
 			}),
 		],
 	});
@@ -221,8 +223,7 @@ const NO_HUD_HANDLERS: HudHandlers = { onToggle: () => {}, onOpen: () => {} };
 export function uiUnavailableNode(): JSXNode {
 	return node("text", {
 		role: "todo-ng.ui-unavailable",
-		tone: "warning",
-		text: tr("Todo NG editor requires an interactive UI.", "Todo NG 编辑器需要交互式界面。"),
+		spans: [{ t: tr("Todo NG editor requires an interactive UI.", "Todo NG 编辑器需要交互式界面。"), s: "warning" }],
 		wrap: "word",
 	});
 }
