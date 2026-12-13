@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.12] - 2026-12-13
+
 ### Fixed
 
 - The "Todo NG editor requires an interactive UI." message is drawn in the warning color in a terminal and in Tern, as documented; it had shown in the assistant's text color, because neither host paints a `tone` on text ([#162](https://github.com/oh-my-omp/omp-todo-ng/issues/162)).
