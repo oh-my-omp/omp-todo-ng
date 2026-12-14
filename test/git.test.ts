@@ -1,4 +1,5 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { dlopen, FFIType } from "bun:ffi";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
@@ -30,12 +31,24 @@ const isolatedGit = {
 	GIT_CONFIG_VALUE_0: "false",
 } as const;
 const gitEnv: Record<string, string | undefined> = { ...process.env, ...isolatedGit };
-const isolatedAssignments = Object.entries(isolatedGit)
-	.map(([name, value]) => `${name}='${value}'`)
-	.join(" ");
+const libc = dlopen(process.platform === "darwin" ? "libc.dylib" : "libc.so.6", {
+	getenv: { args: [FFIType.cstring], returns: FFIType.cstring },
+	setenv: { args: [FFIType.cstring, FFIType.cstring, FFIType.i32], returns: FFIType.i32 },
+	unsetenv: { args: [FFIType.cstring], returns: FFIType.i32 },
+});
+const cString = (text: string): Buffer => Buffer.from(`${text}\0`);
+const hostLibcEnv = Object.keys(isolatedGit).map((name) => [name, libc.symbols.getenv(cString(name))] as const);
+
+beforeAll(() => {
+	for (const [name, value] of Object.entries(isolatedGit)) libc.symbols.setenv(cString(name), cString(value), 1);
+});
 
 afterAll(async () => {
 	for (const dir of created) await rm(dir, { recursive: true, force: true });
+	for (const [name, value] of hostLibcEnv) {
+		if (value === null) libc.symbols.unsetenv(cString(name));
+		else libc.symbols.setenv(cString(name), cString(value), 1);
+	}
 });
 
 async function gitOutput(cwd: string, args: readonly string[]): Promise<string> {
@@ -563,7 +576,7 @@ describe("a HEAD that moves while the commit is built", () => {
 			"#!/bin/sh",
 			`[ -e '${marker}' ] && exit 0`,
 			`: > '${marker}'`,
-			`env -u GIT_INDEX_FILE -u GIT_DIR -u GIT_WORK_TREE ${isolatedAssignments} git -C '${cwd}' commit -q --only -m 'other writer' -- '${file}' || exit 1`,
+			`env -u GIT_INDEX_FILE -u GIT_DIR -u GIT_WORK_TREE git -C '${cwd}' commit -q --only -m 'other writer' -- '${file}' || exit 1`,
 			"",
 		].join("\n");
 		const path = join(cwd, ".git", "hooks", "pre-commit");
