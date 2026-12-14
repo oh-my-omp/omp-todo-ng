@@ -120,6 +120,16 @@ async function ternText(screen: TernScreen, selector: string, text: string): Pro
 	return found;
 }
 
+async function ternNotice(screen: TernScreen, text: string): Promise<TernMatchedElement> {
+	const notice = await ternText(screen, ".sf-row > .sf-text", text);
+	const [x, y, , height] = notice.computed.rect;
+	const icon = (await screen.dump(".sf-row > .sf-icon")).find(
+		(node) => node.visible && Math.abs(node.rect[1] - y) < height && node.rect[0] < x,
+	);
+	assert.ok(icon !== undefined, `the Tern notice ${JSON.stringify(text)} carries no tone icon`);
+	return notice;
+}
+
 async function ternOne(screen: TernScreen, selector: string): Promise<TernComputedNode> {
 	const [element, ...rest] = await screen.dump(selector);
 	assert.ok(
@@ -532,7 +542,7 @@ export default defineUiE2eSuite({
 				const status = await ternText(screen, ".sf-status *", QUOTA_STATUS);
 				const composer = await ternOne(screen, ".sf-editor");
 				assert.ok(Math.abs(status.computed.rect[1] - composer.rect[1]) <= 60, "the reminder time is not in the composer's status bar");
-				await ternText(screen, '[role="status"] *', QUOTA_NOTICE);
+				await ternNotice(screen, QUOTA_NOTICE);
 			},
 		},
 		{
@@ -562,7 +572,7 @@ export default defineUiE2eSuite({
 				);
 			},
 			async assertTern({ screen }) {
-				await ternText(screen, '[role="status"] *', QUOTA_NONE);
+				await ternNotice(screen, QUOTA_NONE);
 				const texts = (await screen.tree()).map((node) => node.text);
 				assert.ok(!texts.some((text) => text.includes(QUOTA_STATUS)), "the cancelled reminder is still in the status bar");
 			},
