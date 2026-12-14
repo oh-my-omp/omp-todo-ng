@@ -7,7 +7,15 @@ import { omompTool } from "../omomp-shared/tool-entry.ts";
 import { type BranchFacts, branchFacts } from "./branch.ts";
 import { commitTodoState, liveState, type TodoSession } from "./commit.ts";
 import { commitGuard } from "./commit-guard.ts";
-import { currentTimeLine, formatCompactView, formatFullView, formatOpenView, formatPhaseView, type OvertimeView } from "./format.ts";
+import {
+	currentTimeLine,
+	formatCompactView,
+	formatFullView,
+	formatOpenView,
+	formatPhaseView,
+	type OvertimeView,
+	overtimeViewOf,
+} from "./format.ts";
 import { type AgentRef, type WorktreeScope, worktreeScope } from "./git.ts";
 import type { Refusal, TransitionGuard } from "./guard.ts";
 import { OPS, type Op, type TodoChange } from "./kernel.ts";
@@ -152,10 +160,8 @@ export async function runTodo(session: TodoSession, raw: unknown, env: Partial<T
 	const previous = liveState(session);
 	const now = Date.now();
 	const waits = facts.waits;
-	const overtime: OvertimeView = {
-		enabled: project.kind === "ok" && project.config.effects.overtime,
-		warned: facts.overtimeWarned,
-	};
+	const overtimeEnabled = project.kind === "ok" && project.config.effects.overtime;
+	const overtime = overtimeViewOf(overtimeEnabled, previous, now, waits, facts);
 	const refuse = (errors: readonly string[], extra: ResultExtra = {}) =>
 		result(session, previous, formatCompactView(previous, now, waits, { errors, readOnly: true, overtime }), { ...extra, isError: true });
 	const parsed = parseTodoParams(raw);
@@ -186,13 +192,14 @@ export async function runTodo(session: TodoSession, raw: unknown, env: Partial<T
 	}
 	const next = [...plan.patches, ...outcome.patches].reduce((state, patch) => patch(state), planned.next);
 	commitTodoState(session, next);
+	const nextOvertime = overtimeViewOf(overtimeEnabled, next, now, waits, facts);
 	return result(
 		session,
 		next,
 		formatCompactView(next, now, waits, {
 			notes: [...plan.notes, ...outcome.notes],
 			highlightExplanations: planned.explained,
-			overtime,
+			overtime: nextOvertime,
 		}),
 		{ op, operations: planned.operations, changes: planned.changes, completedTasks: planned.completedTasks },
 	);

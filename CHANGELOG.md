@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Overtime warnings, `Overdue active item(s)` directives and the overtime estimate-lock refusal now default to assuming the plan or execution approach is at fault (`OVERTIME FAILURE`), explicitly reject tight-estimate/external-wait excuses and split-and-wait snoozing, require live bottleneck inspection, strategy change and a visible report in assistant text (or `out://`) before adding remaining items, and tailor ownership guidance separately for `main` sessions vs `sub` agents.
+- Repeated or chained overruns now escalate across the session branch (2-hour rolling window and consecutive overruns since the last real user message), emitting `REPEAT OVERTIME FAILURE (#2)` / `ESCALATION` at `#2`, `STOP THE LOOP` at `#3+`, and `[REPEAT #N]` in `Overdue active item(s)` directives.
+- After an overtime warning while the todo round stays open, `wait` tool calls are blocked until at least one non-`todo`, non-`wait` tool succeeds (`isError !== true`), a real user message arrives, or compaction/branch summary occurs, preventing models from resetting the clock with `todo` and immediately returning to passive waiting.
+
+### Fixed
+
+- Overtime warnings and the overtime `wait` gate now run only in sessions that track overtime (`tracksOvertime`), excluding stateless subagent roles (`flow:*`, `task:free`, `task:readonly`, `mentor:default`, `swarm:orchestrator`, `ssot:reviewer`) and sessions without `todo`.
+- Suppressed redundant same-boundary `omp-todo-ng/planning` dumps at `tool_result` and idle-woken `before_agent_start` when `overtime` just emitted an overtime warning for every currently overdue active item in that turn (including firing synchronously on `tool_result` when a tool ends past the active deadline), while keeping `Overdue active item(s)` directives on subsequent turns until resolved.
+
 ## [0.4.12] - 2026-12-13
 
 ### Fixed

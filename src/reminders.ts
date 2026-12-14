@@ -12,7 +12,7 @@ import { tr } from "../omomp-shared/i18n.ts";
 import { branchFacts, type FactsAtEntry, foldBranchAt } from "./branch.ts";
 import { liveState } from "./commit.ts";
 import { errorText } from "./errors.ts";
-import { currentTimeLine, itemTimeSummary, type OvertimeView, overdueLines } from "./format.ts";
+import { currentTimeLine, itemTimeSummary, type OvertimeView, overdueLines, overtimeViewOf } from "./format.ts";
 import { readProjectConfig } from "./project-config.ts";
 import { type CutOffWait, cutOffWait, quotaDeadline, quotaNoticeLine, quotaStatusLine } from "./quota-wait.ts";
 import { type ReminderText, type RenderedMessage, reminderChecklist } from "./reminder-checklist.ts";
@@ -412,7 +412,13 @@ export function contextMessages(
 	const liveFacts = (): FactsAtEntry => {
 		if (live === undefined) {
 			const facts = branchFacts(manager);
-			live = { state: liveState(session), waits: facts.waits, overtimeWarned: facts.overtimeWarned };
+			live = {
+				state: liveState(session),
+				waits: facts.waits,
+				overtimeWarned: facts.overtimeWarned,
+				overtimeHistory: facts.overtimeHistory,
+				overtimesSinceUserMessage: facts.overtimesSinceUserMessage,
+			};
 		}
 		return live;
 	};
@@ -422,7 +428,7 @@ export function contextMessages(
 		const facts = at < 0 ? liveFacts() : placed.get(at);
 		if (facts === undefined) throw new Error(`No branch facts at entry ${at}`);
 		const now = "timestamp" in message && typeof message.timestamp === "number" && message.timestamp > 0 ? message.timestamp : Date.now();
-		const overtime: OvertimeView = { enabled: overtimeEnabled, warned: facts.overtimeWarned };
+		const overtime = overtimeViewOf(overtimeEnabled, facts.state, now, facts.waits, facts);
 		const text = pluginContent(reminder, message, session, facts.state, facts.waits, now, overtime);
 		if (text === undefined) continue;
 		rewritten ??= [...messages];
@@ -479,9 +485,10 @@ export function continuation(
 	if (open.length === 0) return SILENT;
 	if (session.wakeSources !== undefined) return SILENT;
 	const attempt = branch.remindersSinceUserMessage + 1;
+	const now = Date.now();
 	return {
 		kind: "remind",
-		text: reminderText(state, open, attempt, max, Date.now(), branch.waits, overtime ?? { enabled: true, warned: branch.overtimeWarned }),
+		text: reminderText(state, open, attempt, max, now, branch.waits, overtime ?? overtimeViewOf(true, state, now, branch.waits, branch)),
 		details: reminderDetails(open, attempt, max),
 	};
 }
@@ -508,10 +515,14 @@ export function registerReminders(pi: ExtensionAPI): void {
 		if (!ctx.isIdle() || ctx.hasPendingMessages()) return DROP;
 		if (ctx.hasUI && ctx.ui.getEditorText().trim() !== "") return wait.kind === "quota" ? { kind: "wait", ms: DRAFT_RECHECK_MS } : DROP;
 		const project = readProjectConfig({ warn: () => {} }, ctx.cwd);
-		const overtime: OvertimeView = {
-			enabled: project.kind === "ok" && project.config.effects.overtime,
-			warned: branchFacts(session.sessionManager).overtimeWarned,
-		};
+		const facts = branchFacts(session.sessionManager);
+		const overtime = overtimeViewOf(
+			project.kind === "ok" && project.config.effects.overtime,
+			liveState(session),
+			Date.now(),
+			facts.waits,
+			facts,
+		);
 		const completion = continuation(session, overtime);
 		return completion.kind === "remind" ? { kind: "remind", completion } : DROP;
 	};

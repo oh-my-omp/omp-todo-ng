@@ -4,8 +4,9 @@ import { createDeltaStream } from "../omomp-shared/context-delta.ts";
 import { type BranchFacts, branchFacts, foldBranch } from "./branch.ts";
 import { liveState } from "./commit.ts";
 import { errorText } from "./errors.ts";
-import { currentTimeLine, formatCompactView, formatFullView, type OvertimeView } from "./format.ts";
+import { currentTimeLine, formatCompactView, formatFullView, type OvertimeView, overtimeViewOf } from "./format.ts";
 import { worktreeScope } from "./git.ts";
+import { wasOvertimeWarnedInTurn } from "./overtime.ts";
 import { type ProjectConfigState, projectConfigProblem, readProjectConfig } from "./project-config.ts";
 import { tracksTodo } from "./scope.ts";
 import { parentCwdOf, sessionOf } from "./session.ts";
@@ -98,6 +99,7 @@ type Moment = {
 	readonly key: string;
 	readonly overtime: OvertimeView;
 	readonly overdue: readonly string[];
+	readonly overdueBudgets: readonly string[];
 };
 
 function overdueKeys(state: TodoNgState, now: number, waits: readonly AskWait[], warned: ReadonlySet<string>, enabled: boolean): string[] {
@@ -107,24 +109,42 @@ function overdueKeys(state: TodoNgState, now: number, waits: readonly AskWait[],
 	);
 }
 
+function overdueBudgetIds(
+	state: TodoNgState,
+	now: number,
+	waits: readonly AskWait[],
+	warned: ReadonlySet<string>,
+	enabled: boolean,
+): string[] {
+	if (!enabled) return [];
+	return overdueItems(state, now, waits, warned).flatMap((item) => (item.estimate.kind === "estimated" ? [item.estimate.budgetId] : []));
+}
+
 const QUIET = { warn: () => {} };
 
 function momentOf(session: AgentSession, project: ProjectConfigState): Moment {
 	const now = Date.now();
 	const facts = branchFacts(session.sessionManager);
 	const state = liveState(session);
-	const overtime: OvertimeView = {
-		enabled: project.kind === "ok" && project.config.effects.overtime,
-		warned: facts.overtimeWarned,
-	};
+	const enabled = project.kind === "ok" && project.config.effects.overtime;
+	const overtime = overtimeViewOf(enabled, state, now, facts.waits, facts);
 	return {
 		now,
 		facts,
 		state,
 		key: semanticStateKey(state, now, facts.waits),
 		overtime,
-		overdue: overdueKeys(state, now, facts.waits, facts.overtimeWarned, overtime.enabled),
+		overdue: overdueKeys(state, now, facts.waits, facts.overtimeWarned, enabled),
+		overdueBudgets: overdueBudgetIds(state, now, facts.waits, facts.overtimeWarned, enabled),
 	};
+}
+
+function allOverdueWarnedInTurn(manager: SessionManager, moment: Moment): boolean {
+	return (
+		moment.overdue.length > 0 &&
+		moment.overdueBudgets.length === moment.overdue.length &&
+		moment.overdueBudgets.every((budgetId) => wasOvertimeWarnedInTurn(manager, budgetId))
+	);
 }
 
 function recovery({ now, facts, state, key, overtime, overdue }: Moment): Reminder {
@@ -178,9 +198,10 @@ export function registerPlanning(pi: ExtensionAPI): void {
 			if (!tracksTodo(session, ctx.agent, project)) return;
 			const moment = momentOf(session, project);
 			const { planning } = moment.facts;
+			const skipForJustWarnedOvertime = moment.key === planning.delivered && allOverdueWarnedInTurn(session.sessionManager, moment);
 			const reminder = !planning.recovered
 				? recovery(moment)
-				: moment.key === planning.delivered && moment.overdue.length === 0
+				: (moment.key === planning.delivered && moment.overdue.length === 0) || skipForJustWarnedOvertime
 					? undefined
 					: listReminder(moment);
 			if (reminder === undefined) return;
@@ -247,12 +268,19 @@ export function registerPlanning(pi: ExtensionAPI): void {
 			const { planning } = moment.facts;
 			const sameOverdue = Bun.deepEquals(moment.overdue, batchOverdue ?? planning.deliveredOverdue);
 			let reminder: Reminder | undefined;
+			const stateChanged = moment.key !== batch && moment.key !== planning.seen?.key;
 			if (!planning.recovered) reminder = recovery(moment);
 			else if (event.toolName === "todo" && event.isError !== true) {
 				batch = moment.key;
 				batchOverdue = moment.overdue;
-			} else if ((moment.key !== batch && moment.key !== planning.seen?.key) || (moment.overdue.length > 0 && !sameOverdue)) {
+			} else if (stateChanged) {
 				reminder = listReminder(moment);
+			} else if (moment.overdue.length > 0 && !sameOverdue) {
+				if (allOverdueWarnedInTurn(session.sessionManager, moment)) {
+					batchOverdue = moment.overdue;
+				} else {
+					reminder = listReminder(moment);
+				}
 			}
 			if (reminder === undefined) return undefined;
 			batch = reminder.key;
