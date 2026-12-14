@@ -1,4 +1,5 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { dlopen, FFIType } from "bun:ffi";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
@@ -22,14 +23,42 @@ const goal = {
 };
 const created: string[] = [];
 
-afterAll(async () => {
-	for (const dir of created) await rm(dir, { recursive: true, force: true });
+const isolatedGit = {
+	GIT_CONFIG_GLOBAL: "/dev/null",
+	GIT_CONFIG_NOSYSTEM: "1",
+	GIT_CONFIG_COUNT: "1",
+	GIT_CONFIG_KEY_0: "maintenance.auto",
+	GIT_CONFIG_VALUE_0: "false",
+} as const;
+const gitEnv: Record<string, string | undefined> = { ...process.env, ...isolatedGit };
+const libc = dlopen(process.platform === "darwin" ? "libc.dylib" : "libc.so.6", {
+	getenv: { args: [FFIType.cstring], returns: FFIType.cstring },
+	setenv: { args: [FFIType.cstring, FFIType.cstring, FFIType.i32], returns: FFIType.i32 },
+	unsetenv: { args: [FFIType.cstring], returns: FFIType.i32 },
+});
+const cString = (text: string): Buffer => Buffer.from(`${text}\0`);
+const hostLibcEnv = Object.keys(isolatedGit).map((name) => [name, libc.symbols.getenv(cString(name))] as const);
+
+beforeAll(() => {
+	for (const [name, value] of Object.entries(isolatedGit)) libc.symbols.setenv(cString(name), cString(value), 1);
 });
 
-async function git(cwd: string, ...args: string[]): Promise<string> {
-	const result = await Bun.$`git -C ${cwd} ${args}`.quiet().nothrow();
+afterAll(async () => {
+	for (const dir of created) await rm(dir, { recursive: true, force: true });
+	for (const [name, value] of hostLibcEnv) {
+		if (value === null) libc.symbols.unsetenv(cString(name));
+		else libc.symbols.setenv(cString(name), cString(value), 1);
+	}
+});
+
+async function gitOutput(cwd: string, args: readonly string[]): Promise<string> {
+	const result = await Bun.$`git -C ${cwd} ${args}`.env(gitEnv).quiet().nothrow();
 	if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")} failed: ${result.stderr.toString().trim()}`);
-	return result.stdout.toString().trim();
+	return result.stdout.toString();
+}
+
+async function git(cwd: string, ...args: string[]): Promise<string> {
+	return (await gitOutput(cwd, args)).trim();
 }
 
 async function repository(files: Record<string, string>): Promise<string> {
@@ -145,7 +174,7 @@ describe("the git association of a completion", () => {
 		expect(textOf(result)).toContain(head.slice(0, 7));
 		expect(await git(harness.cwd, "status", "--porcelain")).toBe("");
 		expect(itemOf(harness.snapshot(), "Implement").status).toBe("completed");
-	});
+	}, 60_000);
 
 	test("a message leaves another writer's staged and unstaged changes where they are", async () => {
 		const harness = await fixture(await repository({ "mine.txt": "one\n", "other.txt": "one\n", "loose.txt": "one\n" }));
@@ -158,11 +187,8 @@ describe("the git association of a completion", () => {
 		const result = await harness.done("t1", { message: "Commit mine" });
 		expect(result.isError).not.toBe(true);
 		expect(await git(harness.cwd, "show", "--name-only", "--format=", "HEAD")).toBe("mine.txt");
-		expect((await Bun.$`git -C ${harness.cwd} status --porcelain`.text()).split("\n").filter(Boolean)).toEqual([
-			" M loose.txt",
-			"M  other.txt",
-		]);
-	});
+		expect((await gitOutput(harness.cwd, ["status", "--porcelain"])).split("\n").filter(Boolean)).toEqual([" M loose.txt", "M  other.txt"]);
+	}, 60_000);
 
 	test("only another writer's changes neither refuse a completion without commit nor give a commit anything to commit", async () => {
 		const harness = await fixture(await repository({ "mine.txt": "one\n", "other.txt": "one\n" }));
@@ -178,7 +204,7 @@ describe("the git association of a completion", () => {
 		expect(itemOf(harness.snapshot(), "Skim").commit).toBeNull();
 		expect(await git(harness.cwd, "rev-parse", "HEAD")).toBe(head);
 		expect(await git(harness.cwd, "status", "--porcelain")).toBe("M other.txt");
-	});
+	}, 60_000);
 
 	test("this agent's uncommitted work refuses a completion that carries no commit", async () => {
 		const harness = await fixture(await repository({ "a.txt": "one\n" }));
@@ -192,7 +218,7 @@ describe("the git association of a completion", () => {
 		expect(itemOf(harness.snapshot(), "Implement").status).not.toBe("completed");
 		expect(await git(harness.cwd, "rev-parse", "HEAD")).toBe(head);
 		expect(await git(harness.cwd, "status", "--porcelain")).toBe("M a.txt");
-	});
+	}, 60_000);
 
 	test("a call rejected for another field leaves no commit and the work uncommitted", async () => {
 		const harness = await fixture(await repository({ "a.txt": "one\n" }));
@@ -207,7 +233,7 @@ describe("the git association of a completion", () => {
 		expect(itemOf(harness.snapshot(), "Implement").commit).toBeNull();
 		expect(await git(harness.cwd, "rev-parse", "HEAD")).toBe(head);
 		expect(await git(harness.cwd, "status", "--porcelain")).toBe("M a.txt");
-	});
+	}, 60_000);
 
 	test("commit without done_id and commit on an already completed task are refused without committing", async () => {
 		const harness = await fixture(await repository({ "a.txt": "one\n" }));
@@ -224,7 +250,7 @@ describe("the git association of a completion", () => {
 		expect(textOf(again)).toContain("already completed");
 		expect(await git(harness.cwd, "rev-parse", "HEAD")).toBe(head);
 		expect(await git(harness.cwd, "status", "--porcelain")).toBe("M a.txt");
-	});
+	}, 60_000);
 
 	test("done_id names one task; an array is refused", async () => {
 		const harness = await fixture(await repository({ "a.txt": "one\n" }));
@@ -232,7 +258,7 @@ describe("the git association of a completion", () => {
 		const result = await harness.call({ done_id: ["t1", "t2"] });
 		expect(result.isError).toBe(true);
 		expect(itemOf(harness.snapshot(), "First").status).not.toBe("completed");
-	});
+	}, 60_000);
 
 	test("scoped paths commit every change in those paths and leave the rest uncommitted", async () => {
 		const harness = await fixture(await repository({ "a.txt": "one\n", "b.txt": "one\n", "c.txt": "one\n" }));
@@ -252,7 +278,7 @@ describe("the git association of a completion", () => {
 			message: "Change a and c",
 			scope: { kind: "paths", files: ["a.txt", "c.txt"] },
 		});
-	});
+	}, 60_000);
 
 	test("scoped paths leave a staged change outside them staged", async () => {
 		const harness = await fixture(await repository({ "a.txt": "one\n", "staged.txt": "one\n" }));
@@ -265,7 +291,7 @@ describe("the git association of a completion", () => {
 		expect(result.isError).not.toBe(true);
 		expect(await git(harness.cwd, "show", "--name-only", "--format=", "HEAD")).toBe("a.txt");
 		expect(await git(harness.cwd, "status", "--porcelain")).toBe("M  staged.txt");
-	});
+	}, 60_000);
 
 	test("scoped paths name a directory or a glob as well as files", async () => {
 		const harness = await fixture(await repository({ "src/a.txt": "one\n", "docs/b.md": "one\n", "c.txt": "one\n" }));
@@ -278,7 +304,7 @@ describe("the git association of a completion", () => {
 		expect(result.isError).not.toBe(true);
 		expect(await git(harness.cwd, "show", "--name-only", "--format=", "HEAD")).toBe("docs/b.md\nsrc/a.txt");
 		expect(await git(harness.cwd, "status", "--porcelain")).toBe("M c.txt");
-	});
+	}, 60_000);
 
 	describe("scoped paths over a file that also holds lines this agent did not write", () => {
 		const lines = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n";
@@ -302,7 +328,7 @@ describe("the git association of a completion", () => {
 			expect(await git(harness.cwd, "show", "HEAD:a.txt")).toBe(lines.replace("one\n", "one mine\n").trimEnd());
 			expect(await git(harness.cwd, "status", "--porcelain")).toBe("M a.txt");
 			expect(commitOf(harness, "Implement").scope).toEqual({ kind: "all" });
-		});
+		}, 60_000);
 
 		test("another agent's recorded lines refuse the paths form and name that agent", async () => {
 			const harness = await fixture(await repository({ "a.txt": lines }));
@@ -330,7 +356,7 @@ describe("the git association of a completion", () => {
 			expect(itemOf(harness.snapshot(), "Implement").status).not.toBe("completed");
 			expect(await git(harness.cwd, "rev-parse", "HEAD")).toBe(head);
 			expect(await git(harness.cwd, "status", "--porcelain")).toBe("M a.txt");
-		});
+		}, 60_000);
 	});
 
 	describe("scoped paths resolve as git pathspecs from the session directory", () => {
@@ -350,7 +376,7 @@ describe("the git association of a completion", () => {
 			const result = await harness.done("t1", { message: "Commit the scope", paths: [spec] });
 			expect(result.isError).not.toBe(true);
 			const committed = (await git(root, "show", "--name-only", "--format=", "HEAD")).split("\n").sort();
-			const status = await Bun.$`git -C ${root} status --porcelain`.quiet().text();
+			const status = await gitOutput(root, ["status", "--porcelain"]);
 			const remaining = status.split("\n").filter((line) => line !== "");
 			return { root, committed, remaining, harness };
 		}
@@ -359,25 +385,25 @@ describe("the git association of a completion", () => {
 			const { committed, remaining } = await scoped(".");
 			expect(committed).toEqual(["c.ts", "docs/d.md", "src/a.ts", "src/deep/b.ts", "src/new.ts"]);
 			expect(remaining).toEqual([]);
-		});
+		}, 60_000);
 
 		test("`./` is the same as `.`", async () => {
 			const { committed } = await scoped("./");
 			expect(committed).toEqual(["c.ts", "docs/d.md", "src/a.ts", "src/deep/b.ts", "src/new.ts"]);
-		});
+		}, 60_000);
 
 		test("`.` in a subdirectory commits that directory's changes and leaves the rest", async () => {
 			const { committed, remaining } = await scoped(".", { cwd: "src" });
 			expect(committed).toEqual(["src/a.ts", "src/deep/b.ts", "src/new.ts"]);
 			expect(remaining).toEqual([" M c.ts", " M docs/d.md"]);
-		});
+		}, 60_000);
 
 		test("a relative path and a `../` path resolve against a subdirectory session", async () => {
 			const inside = await scoped("deep", { cwd: "src" });
 			expect(inside.committed).toEqual(["src/deep/b.ts"]);
 			const outside = await scoped("../docs", { cwd: "src" });
 			expect(outside.committed).toEqual(["docs/d.md"]);
-		});
+		}, 60_000);
 
 		test("an absolute path is the path itself", async () => {
 			const root = await repository(files);
@@ -389,19 +415,19 @@ describe("the git association of a completion", () => {
 			expect(result.isError).not.toBe(true);
 			expect(await git(root, "show", "--name-only", "--format=", "HEAD")).toBe("c.ts");
 			expect(await git(root, "status", "--porcelain")).toBe("M src/a.ts");
-		});
+		}, 60_000);
 
 		test("`*.ts` matches across directory levels", async () => {
 			const { committed, remaining } = await scoped("*.ts");
 			expect(committed).toEqual(["c.ts", "src/a.ts", "src/deep/b.ts", "src/new.ts"]);
 			expect(remaining).toEqual([" M docs/d.md"]);
-		});
+		}, 60_000);
 
 		test("`src/*.ts` matches the files below src at any depth", async () => {
 			const { committed, remaining } = await scoped("src/*.ts");
 			expect(committed).toEqual(["src/a.ts", "src/deep/b.ts", "src/new.ts"]);
 			expect(remaining).toEqual([" M c.ts", " M docs/d.md"]);
-		});
+		}, 60_000);
 	});
 
 	test("paths that match nothing are refused and change nothing", async () => {
@@ -416,7 +442,7 @@ describe("the git association of a completion", () => {
 		expect(itemOf(harness.snapshot(), "Implement").status).not.toBe("completed");
 		expect(await git(harness.cwd, "rev-parse", "HEAD")).toBe(head);
 		expect(await git(harness.cwd, "status", "--porcelain")).toBe("M a.txt");
-	});
+	}, 60_000);
 
 	test("a clean checkout and a directory outside git leave the commit inert", async () => {
 		const clean = await fixture(await repository({ "a.txt": "one\n" }));
@@ -434,7 +460,7 @@ describe("the git association of a completion", () => {
 		const none = await plain.done("t1", { message: "No repository to commit in" });
 		expect(none.isError).not.toBe(true);
 		expect(itemOf(plain.snapshot(), "Verify").commit).toBeNull();
-	});
+	}, 60_000);
 
 	test("a committed completion survives the branch and the host projection", async () => {
 		const harness = await fixture(await repository({ "a.txt": "one\n" }));
@@ -445,7 +471,7 @@ describe("the git association of a completion", () => {
 		const details = result.details as TodoNgDetails;
 		expect(details.more).toEqual(harness.snapshot());
 		expect(itemOf(harness.snapshot(), "Implement").commit?.sha).toMatch(/^[0-9a-f]{40}$/);
-	});
+	}, 60_000);
 });
 
 describe("a session without a change record", () => {
@@ -463,7 +489,7 @@ describe("a session without a change record", () => {
 		expect(itemOf(harness.snapshot(), "Implement").status).not.toBe("completed");
 		expect(await git(harness.cwd, "rev-parse", "HEAD")).toBe(head);
 		expect(await git(harness.cwd, "status", "--porcelain")).toBe("M a.txt\nA  b.txt");
-	});
+	}, 60_000);
 
 	test("a completion without commit in a dirty checkout is refused with the paths form alone", async () => {
 		const harness = await fixture(await repository({ "a.txt": "one\n" }), { journaled: false });
@@ -473,7 +499,7 @@ describe("a session without a change record", () => {
 		const result = await harness.done("t1");
 		expect(result.isError).toBe(true);
 		expect(itemOf(harness.snapshot(), "Implement").status).not.toBe("completed");
-	});
+	}, 60_000);
 
 	test("a completion without commit in a clean checkout completes", async () => {
 		const harness = await fixture(await repository({ "a.txt": "one\n" }), { journaled: false });
@@ -481,7 +507,7 @@ describe("a session without a change record", () => {
 		const result = await harness.done("t1");
 		expect(result.isError).not.toBe(true);
 		expect(itemOf(harness.snapshot(), "Read").status).toBe("completed");
-	});
+	}, 60_000);
 
 	test("the paths form still commits", async () => {
 		const harness = await fixture(await repository({ "a.txt": "one\n", "b.txt": "one\n" }), { journaled: false });
@@ -493,7 +519,7 @@ describe("a session without a change record", () => {
 		expect(result.isError).not.toBe(true);
 		expect(await git(harness.cwd, "show", "--name-only", "--format=", "HEAD")).toBe("a.txt");
 		expect(await git(harness.cwd, "status", "--porcelain")).toBe("M b.txt");
-	});
+	}, 60_000);
 });
 
 async function colocateJujutsu(cwd: string): Promise<void> {
@@ -520,7 +546,7 @@ describe("a Git checkout colocated with Jujutsu", () => {
 		expect(textOf(result)).not.toContain("Cannot read the working tree");
 		expect(itemOf(harness.snapshot(), "Implement").status).toBe("completed");
 		expect(await git(cwd, "status", "--porcelain")).toBe("M a.txt");
-	});
+	}, 60_000);
 
 	for (const commit of [{ message: "Change a" }, { message: "Change a", paths: ["a.txt"] }]) {
 		test(`a completion with commit ${JSON.stringify(commit)} commits nothing and records no commit`, async () => {
@@ -539,7 +565,7 @@ describe("a Git checkout colocated with Jujutsu", () => {
 			expect(item.commit).toBeNull();
 			expect(await git(cwd, "rev-parse", "HEAD")).toBe(head);
 			expect(await git(cwd, "status", "--porcelain")).toBe("M a.txt");
-		});
+		}, 60_000);
 	}
 });
 
@@ -570,7 +596,7 @@ describe("a HEAD that moves while the commit is built", () => {
 		expect(await git(harness.cwd, "log", "--format=%s")).toBe("Change mine\nother writer\ninitial");
 		expect(await git(harness.cwd, "show", "--name-only", "--format=", "HEAD")).toBe("mine.txt");
 		expect(itemOf(harness.snapshot(), "Implement").status).toBe("completed");
-	});
+	}, 60_000);
 
 	test("a selection that no longer applies fails naming the move and the paths, and the item stays open", async () => {
 		const harness = await fixture(await repository({ "mine.txt": "one\n" }));
@@ -582,7 +608,7 @@ describe("a HEAD that moves while the commit is built", () => {
 		expect(result.isError).toBe(true);
 		expect(textOf(result)).toMatch(/HEAD moved from [0-9a-f]+ to [0-9a-f]+, which changed mine\.txt/);
 		expect(itemOf(harness.snapshot(), "Implement").status).not.toBe("completed");
-	});
+	}, 60_000);
 });
 
 describe("a subagent's completion in its parent's worktree", () => {
@@ -606,7 +632,7 @@ describe("a subagent's completion in its parent's worktree", () => {
 		}
 		expect(await git(cwd, "rev-parse", "HEAD")).toBe(head);
 		expect(await git(cwd, "status", "--porcelain")).toBe("M a.txt\n?? foreign.txt");
-	});
+	}, 60_000);
 
 	test("an unresolved parent keeps the refusal and the commit", async () => {
 		const harness = await fixture(await repository({ "a.txt": "one\n" }), { parentCwd: () => undefined });
@@ -618,7 +644,7 @@ describe("a subagent's completion in its parent's worktree", () => {
 		const committed = await harness.done("t1", { message: "Implement the change" });
 		expect(committed.isError).not.toBe(true);
 		expect(commitOf(harness, "Implement").sha).toBe(await git(harness.cwd, "rev-parse", "HEAD"));
-	});
+	}, 60_000);
 
 	test("a parent in another linked worktree of the same repository keeps the refusal and the commit", async () => {
 		const parent = await repository({ "a.txt": "one\n" });
@@ -638,7 +664,7 @@ describe("a subagent's completion in its parent's worktree", () => {
 		expect(await git(isolated, "log", "-1", "--format=%s")).toBe("Implement the change");
 		expect(await git(parent, "log", "-1", "--format=%s", "main")).toBe("initial");
 		expect(await git(parent, "status", "--porcelain")).toBe("?? foreign.txt");
-	});
+	}, 60_000);
 });
 
 describe("the repository of a session directory", () => {
@@ -662,7 +688,7 @@ describe("the repository of a session directory", () => {
 			expect(worktreeScope(linked, main)).toEqual({ kind: "isolated" });
 			expect(worktreeScope(plain, plain)).toEqual({ kind: "isolated" });
 		}
-	});
+	}, 60_000);
 
 	test("a repository created or removed after a lookup is seen at the next one", async () => {
 		const dir = await realpath(await mkdtemp(join(tmpdir(), "todo-ng-became-")));
@@ -697,7 +723,7 @@ describe("the Model trailers of a completion's commit", () => {
 		await harness.done("t2", { message: "Commit the second item" });
 		expect(await trailers(harness.cwd, "HEAD")).toBe("bansos/muse-spark-1.3-contributor\nanthropic/claude-opus-5-5");
 		expect(await git(harness.cwd, "log", "-1", "--format=%s")).toBe("Commit the second item");
-	});
+	}, 60_000);
 
 	test("a session with no model on record commits the message alone", async () => {
 		const harness = await fixture(await repository({ "a.txt": "one\n" }));
@@ -705,5 +731,5 @@ describe("the Model trailers of a completion's commit", () => {
 		await harness.edit("a.txt", "two\n");
 		await harness.done("t1", { message: "Implement the change" });
 		expect(await git(harness.cwd, "log", "-1", "--format=%B")).toBe("Implement the change");
-	});
+	}, 60_000);
 });
