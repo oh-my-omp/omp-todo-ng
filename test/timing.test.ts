@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { SessionEntry } from "@oh-my-pi/pi-coding-agent";
-import { foldBranch } from "../src/branch.ts";
+import { foldBranch, foldBranchAt } from "../src/branch.ts";
 import {
 	dueAt,
 	type Estimate,
@@ -8,7 +8,9 @@ import {
 	estimatedMinutesSchema,
 	FRESH,
 	OVERTIME_TYPE,
+	overtimeStreak,
 	type Progress,
+	REPEAT_OVERTIME_WINDOW_MS,
 	stateOf,
 	type TodoItem,
 	type TodoNgState,
@@ -404,5 +406,107 @@ describe("overtime warning facts", () => {
 		expect(stateOfBranch(snapshotOnly)).toEqual(state);
 		expect(hasOvertimeWarning(snapshotOnly, budgetId)).toBe(false);
 		expect(hasOvertimeWarning(entries, budgetId)).toBe(false);
+	});
+
+	test("branch fold tracks overtime history, since-user streaks and pending audit lifecycle", () => {
+		const w1: Extract<SessionEntry, { type: "custom_message" }> = {
+			...warningEntry("b1"),
+			id: "w1",
+			timestamp: new Date(epoch + 60_000).toISOString(),
+			details: { budgetId: "b1", title: "Step 1", estimatedMinutes: 1, elapsedMs: 60_000, dueAt: epoch + 60_000 },
+		};
+		const w2: Extract<SessionEntry, { type: "custom_message" }> = {
+			...warningEntry("b2"),
+			id: "w2",
+			timestamp: new Date(epoch + 30 * 60_000).toISOString(),
+			details: { budgetId: "b2", title: "Step 2", estimatedMinutes: 20, elapsedMs: 1_200_000, dueAt: epoch + 30 * 60_000 },
+		};
+		const toolResult = (id: string, toolName: string, isError: boolean, at: number): SessionEntry => ({
+			type: "message",
+			id,
+			parentId: null,
+			timestamp: new Date(at).toISOString(),
+			message: {
+				role: "toolResult",
+				toolCallId: `tc-${id}`,
+				toolName,
+				content: [{ type: "text", text: "out" }],
+				details: undefined,
+				isError,
+				timestamp: at,
+			},
+		});
+		const userMessage = (id: string, at: number, synthetic?: true): SessionEntry => ({
+			type: "message",
+			id,
+			parentId: null,
+			timestamp: new Date(at).toISOString(),
+			message: { role: "user", content: "next", timestamp: at, ...(synthetic ? { synthetic: true } : {}) },
+		});
+
+		const afterW1 = foldBranch([w1]);
+		expect(afterW1.overtimeHistory).toHaveLength(1);
+		expect(afterW1.overtimesSinceUserMessage).toBe(1);
+		expect(afterW1.pendingOvertimeAudit?.budgetId).toBe("b1");
+
+		const afterTodoAndWaitAndError = foldBranch([
+			w1,
+			toolResult("r1", "todo", false, epoch + 61_000),
+			toolResult("r2", "wait", false, epoch + 62_000),
+			toolResult("r3", "read", true, epoch + 63_000),
+			userMessage("u-synth", epoch + 64_000, true),
+		]);
+		expect(afterTodoAndWaitAndError.pendingOvertimeAudit?.budgetId).toBe("b1");
+		expect(afterTodoAndWaitAndError.overtimesSinceUserMessage).toBe(1);
+
+		const afterRead = foldBranch([w1, toolResult("r4", "read", false, epoch + 65_000)]);
+		expect(afterRead.pendingOvertimeAudit).toBeNull();
+		expect(afterRead.overtimesSinceUserMessage).toBe(1);
+
+		const afterW2AndUser = foldBranch([w1, w2, userMessage("u-real", epoch + 31 * 60_000)]);
+		expect(afterW2AndUser.pendingOvertimeAudit).toBeNull();
+		expect(afterW2AndUser.overtimesSinceUserMessage).toBe(0);
+		expect(afterW2AndUser.overtimeHistory).toHaveLength(2);
+
+		const streakWithin2h = overtimeStreak(
+			afterW2AndUser.overtimeHistory,
+			afterW2AndUser.overtimesSinceUserMessage,
+			epoch + 50 * 60_000,
+			true,
+		);
+		expect(streakWithin2h.count).toBe(3);
+		expect(streakWithin2h.windowCount).toBe(3);
+		expect(streakWithin2h.sinceUserCount).toBe(1);
+		expect(streakWithin2h.previous?.title).toBe("Step 2");
+
+		const streakAfterWindow = overtimeStreak(
+			afterW2AndUser.overtimeHistory,
+			afterW2AndUser.overtimesSinceUserMessage,
+			epoch + 30 * 60_000 + REPEAT_OVERTIME_WINDOW_MS + 1_000,
+			true,
+		);
+		expect(streakAfterWindow.count).toBe(1);
+
+		const afterCompaction = foldBranch([
+			w1,
+			{
+				type: "compaction",
+				id: "c1",
+				parentId: "w1",
+				timestamp: new Date(epoch + 70_000).toISOString(),
+				summary: "compacted",
+				firstKeptEntryId: "w1",
+				tokensBefore: 1000,
+			},
+		]);
+		expect(afterCompaction.pendingOvertimeAudit).toBeNull();
+		expect(afterCompaction.overtimeWarned.has("b1")).toBe(true);
+		expect(afterCompaction.overtimeHistory).toHaveLength(1);
+
+		const placed = foldBranchAt([w1, toolResult("r4", "read", false, epoch + 65_000), w2], new Set([0, 2]));
+		expect(placed.get(0)?.overtimeHistory).toHaveLength(1);
+		expect(placed.get(0)?.overtimesSinceUserMessage).toBe(1);
+		expect(placed.get(2)?.overtimeHistory).toHaveLength(2);
+		expect(placed.get(2)?.overtimesSinceUserMessage).toBe(2);
 	});
 });

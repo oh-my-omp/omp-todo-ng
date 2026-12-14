@@ -10,17 +10,20 @@ import {
 	type ExtensionEvent,
 	type MessageRenderer,
 	type SessionEntry,
+	type ToolCallEventResult,
 } from "@oh-my-pi/pi-coding-agent";
 import { createNoOpUIContext } from "@oh-my-pi/pi-coding-agent/extensibility/utils";
 import { type AgentRef, AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import type { TodoPhase as HostTodoPhase } from "@oh-my-pi/pi-coding-agent/tools/details/todo";
+import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
 import { resolveChildren, type UiNode } from "@oh-my-pi/pi-tui";
 import { enterCompactionBarrier, releaseCompactionBarrier } from "../omomp-shared/compact-handoff.ts";
 import { stubExtensionApi, stubExtensionContext } from "../omomp-shared/host-stub.ts";
 import { foldBranch } from "../src/branch.ts";
 import { commitTodoState } from "../src/commit.ts";
 import { registerOvertime, renderOvertime } from "../src/overtime.ts";
+import { registerPlanning } from "../src/planning.ts";
 import {
 	elapsedOf,
 	OVERTIME_TYPE,
@@ -140,8 +143,10 @@ async function withScheduler(
 	run: (fixture: SchedulerFixture) => Promise<void>,
 	cwd = "/tmp/overtime-regression",
 	identity: (id: string) => ExtensionAgentIdentity = subAgent,
+	tools: readonly string[] = ["edit", "todo"],
+	withPlanning = false,
 ): Promise<void> {
-	const fixture = new SchedulerFixture(cwd, identity);
+	const fixture = new SchedulerFixture(cwd, identity, tools, withPlanning);
 	try {
 		await fixture.emit({ type: "session_start" });
 		await run(fixture);
@@ -175,6 +180,9 @@ class SchedulerFixture {
 			setTodoPhases: (phases: HostTodoPhase[]) => {
 				this.phases = structuredClone(phases);
 			},
+			getEnabledToolNames: () => [...this.tools],
+			getActiveToolNames: () => [...this.tools],
+			getToolByName: () => undefined,
 		};
 		return Object.setPrototypeOf(session, AgentSession.prototype) as AgentSession;
 	}
@@ -185,6 +193,7 @@ class SchedulerFixture {
 
 	readonly api = stubExtensionApi({
 		on: collectInto(this.handlers),
+		events: new EventBus(),
 		registerMessageRenderer: renderersInto(this.renderers),
 		sendMessage: ((message, options) => {
 			if (typeof message === "string") throw new Error("Expected a structured overtime warning");
@@ -199,6 +208,8 @@ class SchedulerFixture {
 	constructor(
 		readonly cwd: string,
 		readonly identity: (id: string) => ExtensionAgentIdentity,
+		readonly tools: readonly string[] = ["edit", "todo"],
+		withPlanning = false,
 	) {
 		this.ref = AgentRegistry.global().register({
 			id: this.agentId,
@@ -207,9 +218,10 @@ class SchedulerFixture {
 			session: this.bound,
 		});
 		registerOvertime(this.api);
+		if (withPlanning) registerPlanning(this.api);
 	}
 
-	async emit(event: ExtensionEvent): Promise<void> {
+	async emit(event: ExtensionEvent): Promise<unknown> {
 		const ctx = stubExtensionContext({
 			cwd: this.cwd,
 			agent: this.identity(this.agentId),
@@ -219,8 +231,31 @@ class SchedulerFixture {
 			setTimeout: this.clock.setTimeout,
 			clearTimer: this.clock.clearTimer,
 		});
-		for (const handler of this.handlers.get(event.type) ?? []) await handler(event, ctx);
+		let last: unknown;
+		for (const handler of this.handlers.get(event.type) ?? []) last = (await handler(event, ctx)) ?? last;
 		await Promise.resolve();
+		return last;
+	}
+
+	callTool(toolName: string, input: Record<string, unknown> = {}): Promise<ToolCallEventResult | undefined> {
+		return this.emit({
+			type: "tool_call",
+			toolName,
+			toolCallId: crypto.randomUUID(),
+			input,
+		}) as Promise<ToolCallEventResult | undefined>;
+	}
+
+	appendToolResult(toolName: string, isError = false): void {
+		this.manager.appendMessage({
+			role: "toolResult",
+			toolCallId: crypto.randomUUID(),
+			toolName,
+			content: [{ type: "text", text: isError ? "error" : "ok" }],
+			details: undefined,
+			isError,
+			timestamp: this.clock.now,
+		});
 	}
 
 	async append(state: TodoNgState): Promise<void> {
@@ -245,8 +280,8 @@ class SchedulerFixture {
 		);
 	}
 
-	async toolEnd(toolName: string): Promise<void> {
-		await this.emit({
+	async toolEnd(toolName: string): Promise<unknown> {
+		return this.emit({
 			type: "tool_result",
 			toolCallId: crypto.randomUUID(),
 			toolName,
@@ -529,7 +564,198 @@ describe("overtime deadline scheduling", () => {
 			expect(emitted[1]?.content).toContain(
 				`This reminder supersedes every earlier reminder from ${OVERTIME_TYPE}; only this one applies.`,
 			);
+			expect(emitted[0]?.content).toContain("OVERTIME FAILURE:");
+			expect(emitted[0]?.content).toContain("Presume the plan or execution approach is at fault.");
+			expect(emitted[1]?.content).toContain("REPEAT OVERTIME FAILURE (#2;");
+			expect(emitted[1]?.content).toContain("ESCALATION: This is overrun #2.");
 		});
+	});
+
+	test("tailors ownership wording for main vs subagent and escalates at overrun #3+", async () => {
+		await withScheduler(
+			async (fixture) => {
+				await fixture.append(estimatedState(1, "main-b1"));
+				await fixture.clock.advanceTo(epoch + 60_000);
+				await fixture.append(estimatedState(1, "main-b2", fixture.clock.now));
+				await fixture.clock.advanceTo(epoch + 120_000);
+				await fixture.append(estimatedState(1, "main-b3", fixture.clock.now));
+				await fixture.clock.advanceTo(epoch + 180_000);
+				const emitted = warnings(fixture.manager);
+				expect(emitted).toHaveLength(3);
+				expect(emitted[0]?.content).toContain("proc://");
+				expect(emitted[0]?.content).toContain("out://");
+				expect(emitted[0]?.content).not.toContain("As a subagent");
+				expect(emitted[2]?.content).toContain("REPEAT OVERTIME FAILURE (#3;");
+				expect(emitted[2]?.content).toContain("STOP THE LOOP: 3 consecutive overruns");
+			},
+			undefined,
+			mainAgent,
+		);
+
+		await withScheduler(
+			async (fixture) => {
+				await fixture.append(estimatedState(1, "sub-b1"));
+				await fixture.clock.advanceTo(epoch + 60_000);
+				const [warning] = warnings(fixture.manager);
+				expect(warning?.content).toContain("As a subagent, you MUST surface this overrun");
+				expect(warning?.content).not.toContain("If the cause is unclear");
+			},
+			undefined,
+			subAgent,
+		);
+	});
+
+	test("blocks wait after overtime until a real non-todo/non-wait tool succeeds, a human replies, or the round closes", async () => {
+		await withScheduler(
+			async (fixture) => {
+				await fixture.append(estimatedState(1, "wait-gate-b1"));
+				expect(await fixture.callTool("wait")).toBeUndefined();
+
+				await fixture.clock.advanceTo(epoch + 60_000);
+				const blocked = await fixture.callTool("wait");
+				expect(blocked?.block).toBe(true);
+				expect(blocked?.reason).toContain(`wait is blocked after overtime on "${title}"`);
+				expect(await fixture.callTool("read", { path: "proc://" })).toBeUndefined();
+
+				fixture.appendToolResult("todo", false);
+				expect((await fixture.callTool("wait"))?.block).toBe(true);
+
+				fixture.appendToolResult("wait", false);
+				expect((await fixture.callTool("wait"))?.block).toBe(true);
+
+				fixture.appendToolResult("read", true);
+				expect((await fixture.callTool("wait"))?.block).toBe(true);
+
+				fixture.appendToolResult("read", false);
+				expect(await fixture.callTool("wait")).toBeUndefined();
+
+				await fixture.append(estimatedState(1, "wait-gate-b2", fixture.clock.now));
+				await fixture.clock.advanceTo(epoch + 120_000);
+				const secondBlocked = await fixture.callTool("wait");
+				expect(secondBlocked?.block).toBe(true);
+				expect(secondBlocked?.reason).toContain("(overrun #2)");
+
+				fixture.manager.appendMessage({ role: "user", content: "continue", timestamp: fixture.clock.now });
+				expect(await fixture.callTool("wait")).toBeUndefined();
+
+				await fixture.append(estimatedState(1, "wait-gate-b3", fixture.clock.now));
+				await fixture.clock.advanceTo(epoch + 180_000);
+				expect((await fixture.callTool("wait"))?.block).toBe(true);
+				await fixture.moveTo("completed");
+				expect(await fixture.callTool("wait")).toBeUndefined();
+			},
+			undefined,
+			mainAgent,
+		);
+
+		await withScheduler(
+			async (fixture) => {
+				await fixture.append(estimatedState(1, "off-b1"));
+				fixture.manager.appendCustomMessageEntry(OVERTIME_TYPE, "overtime", true, {
+					budgetId: "off-b1",
+					title,
+					estimatedMinutes: 1,
+					elapsedMs: 60_000,
+				});
+				expect(await fixture.callTool("wait")).toBeUndefined();
+			},
+			projectDir(JSON.stringify({ effects: { overtime: false } })),
+			mainAgent,
+		);
+	});
+
+	test("stateless subagents and sessions without todo schedule no overtime and never block wait, while todo-only main sessions still track overtime", async () => {
+		const role = (name: string) => (id: string) => subAgent(id, name);
+		for (const name of ["flow:worker", "swarm:orchestrator", "task:readonly", "ssot:reviewer"]) {
+			await withScheduler(
+				async (fixture) => {
+					await fixture.append(estimatedState(1, `stateless-${name}`));
+					expect(fixture.clock.deadlines).toEqual([]);
+					await fixture.clock.advanceTo(epoch + 120_000);
+					expect(warnings(fixture.manager)).toEqual([]);
+					fixture.manager.appendCustomMessageEntry(OVERTIME_TYPE, "inherited", true, {
+						budgetId: "inherited",
+						title,
+						estimatedMinutes: 1,
+						elapsedMs: 60_000,
+					});
+					expect(await fixture.callTool("wait")).toBeUndefined();
+				},
+				undefined,
+				role(name),
+				["read", "edit"],
+			);
+		}
+
+		await withScheduler(
+			async (fixture) => {
+				await fixture.append(estimatedState(1, "no-todo-main"));
+				expect(fixture.clock.deadlines).toEqual([]);
+				await fixture.clock.advanceTo(epoch + 120_000);
+				expect(warnings(fixture.manager)).toEqual([]);
+			},
+			undefined,
+			mainAgent,
+			["read", "edit"],
+		);
+
+		await withScheduler(
+			async (fixture) => {
+				await fixture.append(estimatedState(1, "todo-only-main"));
+				expect(fixture.clock.deadlines).toEqual([epoch + 60_000]);
+				await fixture.clock.advanceTo(epoch + 60_000);
+				expect(warnings(fixture.manager)).toHaveLength(1);
+			},
+			undefined,
+			mainAgent,
+			["read", "todo"],
+		);
+	});
+
+	test("suppresses redundant same-boundary planning dumps when overtime just fired, then resumes overdue directives on the next turn", async () => {
+		await withScheduler(
+			async (fixture) => {
+				await fixture.append(estimatedState(1, "coarrive-b1"));
+				const firstPrompt = (await fixture.emit({
+					type: "before_agent_start",
+					prompt: "go",
+					reason: "prompt",
+					systemPrompt: [],
+				})) as { message?: { customType: string; content: string; display: false; attribution: "agent" } } | undefined;
+				if (firstPrompt?.message !== undefined) {
+					fixture.manager.appendCustomMessageEntry(
+						firstPrompt.message.customType,
+						firstPrompt.message.content,
+						firstPrompt.message.display,
+						undefined,
+						firstPrompt.message.attribution,
+					);
+				}
+
+				await fixture.clock.advanceTo(epoch + 60_000);
+				expect(warnings(fixture.manager)).toHaveLength(1);
+
+				const sameTurnTool = (await fixture.toolEnd("wait")) as { additionalContext?: string } | undefined;
+				expect(sameTurnTool).toBeUndefined();
+
+				const sameTurnPrompt = (await fixture.emit({
+					type: "before_agent_start",
+					prompt: "woken",
+					reason: "prompt",
+					systemPrompt: [],
+				})) as { message?: { content: string } } | undefined;
+				expect(sameTurnPrompt).toBeUndefined();
+
+				await fixture.emit({ type: "turn_start", turnIndex: 1, timestamp: epoch + 60_000 });
+				await fixture.clock.advanceTo(epoch + 120_000);
+				const nextTurnTool = (await fixture.toolEnd("read")) as { additionalContext?: string } | undefined;
+				expect(nextTurnTool?.additionalContext).toContain("Overdue active item(s) (1):");
+			},
+			undefined,
+			mainAgent,
+			["edit", "todo"],
+			true,
+		);
 	});
 });
 

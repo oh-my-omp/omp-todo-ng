@@ -20,3 +20,9 @@ export function tracksTodo(session: AgentSession, agent: ExtensionAgentIdentity,
 	if (enabled.includes("todo")) return true;
 	return agent.kind === "sub" && (project.kind === "invalid" || project.config.effects.editGate);
 }
+
+export function tracksOvertime(session: AgentSession, agent: ExtensionAgentIdentity, project: ProjectConfigState): boolean {
+	if (statelessRole(agent)) return false;
+	if (tracksTodo(session, agent, project)) return true;
+	return session.getEnabledToolNames().includes("todo") || session.getActiveToolNames().includes("todo");
+}

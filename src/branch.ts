@@ -9,6 +9,7 @@ import {
 	joinHost,
 	NO_NOTES,
 	OVERTIME_TYPE,
+	type OvertimeRecord,
 	overtimeDetailsSchema,
 	PLANNING_DELIVERY_TYPE,
 	planningDeliverySchema,
@@ -33,6 +34,9 @@ export type BranchFacts = {
 	readonly notes: TodoNotes;
 	readonly waits: readonly AskWait[];
 	readonly overtimeWarned: ReadonlySet<string>;
+	readonly overtimeHistory: readonly OvertimeRecord[];
+	readonly overtimesSinceUserMessage: number;
+	readonly pendingOvertimeAudit: OvertimeRecord | null;
 	readonly remindersSinceUserMessage: number;
 	readonly modelsSinceCommit: readonly string[];
 	readonly planning: PlanningFacts;
@@ -47,6 +51,9 @@ type Accumulator = {
 	readonly openAsks: Map<string, number>;
 	readonly closedWaits: AskWait[];
 	readonly overtimeWarned: Set<string>;
+	readonly overtimeHistory: OvertimeRecord[];
+	overtimesSinceUserMessage: number;
+	pendingOvertimeAudit: OvertimeRecord | null;
 	remindersSinceUserMessage: number;
 	readonly commitShas: Set<string>;
 	modelsSinceCommit: string[];
@@ -64,6 +71,9 @@ function emptyAccumulator(): Accumulator {
 		openAsks: new Map(),
 		closedWaits: [],
 		overtimeWarned: new Set(),
+		overtimeHistory: [],
+		overtimesSinceUserMessage: 0,
+		pendingOvertimeAudit: null,
 		remindersSinceUserMessage: 0,
 		commitShas: new Set(),
 		modelsSinceCommit: [],
@@ -149,15 +159,45 @@ function foldModels(acc: Accumulator, entry: SessionEntry, record: BranchRecord 
 }
 
 function foldMessages(acc: Accumulator, entry: SessionEntry): void {
+	if (entry.type === "compaction" || entry.type === "branch_summary") {
+		acc.pendingOvertimeAudit = null;
+		return;
+	}
 	if (entry.type === "message") {
-		if (entry.message.role === "user" && entry.message.synthetic !== true) acc.remindersSinceUserMessage = 0;
+		if (entry.message.role === "user" && entry.message.synthetic !== true) {
+			acc.remindersSinceUserMessage = 0;
+			acc.overtimesSinceUserMessage = 0;
+			acc.pendingOvertimeAudit = null;
+		} else if (
+			entry.message.role === "toolResult" &&
+			entry.message.isError !== true &&
+			entry.message.toolName !== "wait" &&
+			entry.message.toolName !== "todo"
+		) {
+			acc.pendingOvertimeAudit = null;
+		}
 		return;
 	}
 	if (entry.type !== "custom_message") return;
 	if (entry.customType === REMINDER_TYPE) acc.remindersSinceUserMessage++;
 	if (entry.customType === OVERTIME_TYPE) {
 		const parsed = overtimeDetailsSchema.safeParse(entry.details);
-		if (parsed.success) acc.overtimeWarned.add(parsed.data.budgetId);
+		if (parsed.success) {
+			acc.overtimeWarned.add(parsed.data.budgetId);
+			const parsedTs = Date.parse(entry.timestamp);
+			const warnedAt = Number.isFinite(parsedTs) ? parsedTs : (parsed.data.dueAt ?? 0);
+			const record: OvertimeRecord = {
+				budgetId: parsed.data.budgetId,
+				title: parsed.data.title,
+				estimatedMinutes: parsed.data.estimatedMinutes,
+				elapsedMs: parsed.data.elapsedMs,
+				dueAt: parsed.data.dueAt ?? warnedAt,
+				warnedAt,
+			};
+			acc.overtimeHistory.push(record);
+			acc.overtimesSinceUserMessage++;
+			acc.pendingOvertimeAudit = record;
+		}
 	}
 }
 
@@ -189,6 +229,9 @@ function factsOf(acc: Accumulator): BranchFacts {
 		notes: acc.notes,
 		waits: waitsOf(acc),
 		overtimeWarned: acc.overtimeWarned,
+		overtimeHistory: acc.overtimeHistory,
+		overtimesSinceUserMessage: acc.overtimesSinceUserMessage,
+		pendingOvertimeAudit: acc.pendingOvertimeAudit,
 		remindersSinceUserMessage: acc.remindersSinceUserMessage,
 		modelsSinceCommit: acc.modelsSinceCommit,
 		planning: acc.planning,
@@ -202,7 +245,7 @@ export function foldBranch(entries: readonly SessionEntry[]): BranchFacts {
 	return factsOf(acc);
 }
 
-export type FactsAtEntry = Pick<BranchFacts, "state" | "waits" | "overtimeWarned">;
+export type FactsAtEntry = Pick<BranchFacts, "state" | "waits" | "overtimeWarned" | "overtimeHistory" | "overtimesSinceUserMessage">;
 
 export function foldBranchAt(entries: readonly SessionEntry[], indices: ReadonlySet<number>): Map<number, FactsAtEntry> {
 	const acc = emptyAccumulator();
@@ -211,7 +254,15 @@ export function foldBranchAt(entries: readonly SessionEntry[], indices: Readonly
 		const entry = entries[index];
 		if (entry === undefined) continue;
 		foldEntry(acc, entry);
-		if (indices.has(index)) facts.set(index, { state: acc.state, waits: waitsOf(acc), overtimeWarned: new Set(acc.overtimeWarned) });
+		if (indices.has(index)) {
+			facts.set(index, {
+				state: acc.state,
+				waits: waitsOf(acc),
+				overtimeWarned: new Set(acc.overtimeWarned),
+				overtimeHistory: acc.overtimeHistory.slice(),
+				overtimesSinceUserMessage: acc.overtimesSinceUserMessage,
+			});
+		}
 	}
 	return facts;
 }

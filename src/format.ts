@@ -7,13 +7,39 @@ import {
 	goalLines,
 	isItemOverdue,
 	isOpen,
+	type OvertimeRecord,
+	overdueRepeatCount,
 	type TodoItem,
 	type TodoNgState,
 	type TodoPhase,
 	unexplainedItems,
 } from "./state.ts";
 
-export type OvertimeView = { readonly enabled: boolean; readonly warned?: ReadonlySet<string> };
+export type OvertimeView = {
+	readonly enabled: boolean;
+	readonly warned?: ReadonlySet<string>;
+	readonly repeatCount?: number;
+};
+
+export function overtimeViewOf(
+	enabled: boolean,
+	state: TodoNgState,
+	now: number,
+	waits: readonly AskWait[],
+	facts: {
+		readonly overtimeWarned: ReadonlySet<string>;
+		readonly overtimeHistory: readonly OvertimeRecord[];
+		readonly overtimesSinceUserMessage: number;
+	},
+): OvertimeView {
+	if (!enabled) return { enabled: false };
+	const items = state.kind === "list" ? state.phases.flatMap((phase) => phase.items) : [];
+	return {
+		enabled: true,
+		warned: facts.overtimeWarned,
+		repeatCount: overdueRepeatCount(items, now, waits, facts.overtimeWarned, facts.overtimeHistory, facts.overtimesSinceUserMessage),
+	};
+}
 
 const isClosed = (item: TodoItem): boolean => !isOpen(item.progress.status);
 
@@ -129,8 +155,9 @@ export function overdueLines(items: readonly TodoItem[], now: number, waits: rea
 		const since = due === undefined ? "" : ` (overdue since ${formatClock(due, now)})`;
 		return `[${item.id}] ${JSON.stringify(item.title)}${since}`;
 	});
+	const repeatTag = (overtime.repeatCount ?? 0) >= 2 ? ` [REPEAT #${overtime.repeatCount}]` : "";
 	return [
-		`Overdue active item(s) (${overdue.length}): ${labels.join(", ")}. Investigate why it overran, state the cause and your approach in your next message, decide whether the approach must change, and add remaining work as new items with add (its estimate is closed); do not lower scope, criteria, or quality.`,
+		`Overdue active item(s) (${overdue.length})${repeatTag}: ${labels.join(", ")}. Presume the approach is at fault — do NOT excuse as tight estimate or external wait, and do NOT just split and wait. Inspect live bottlenecks (proc://, slowest subagent history://, logs), change execution strategy to remove the bottleneck, report cause and change visibly in assistant text (or out://), and only then add remaining work with add (estimate is closed). Do not lower scope, criteria, or quality.`,
 	];
 }
 

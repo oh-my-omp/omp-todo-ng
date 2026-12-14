@@ -1,4 +1,4 @@
-import type { AgentSession, ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import type { AgentSession, ExtensionAPI, ExtensionContext, SessionManager, ToolCallEventResult } from "@oh-my-pi/pi-coding-agent";
 import type { JSXNode } from "@oh-my-pi/pi-tui";
 import { escapeXmlText } from "@oh-my-pi/pi-utils";
 import { deferDuringCompaction, isCompacting } from "../omomp-shared/compact-handoff.ts";
@@ -10,8 +10,18 @@ import { errorText } from "./errors.ts";
 import { currentTimeLine, formatClock } from "./format.ts";
 import { readProjectConfig } from "./project-config.ts";
 import { type RenderedMessage, reminderChecklist } from "./reminder-checklist.ts";
+import { tracksOvertime } from "./scope.ts";
 import { sessionOf } from "./session.ts";
-import { dueAt, elapsedOf, OVERTIME_TYPE, overtimeDetailsSchema } from "./state.ts";
+import {
+	dueAt,
+	elapsedOf,
+	OVERTIME_TYPE,
+	type OvertimeRecord,
+	type OvertimeStreak,
+	overtimeDetailsSchema,
+	overtimeStreak,
+	roundOf,
+} from "./state.ts";
 
 type DeadlineBinding = {
 	readonly ctx: ExtensionContext;
@@ -22,15 +32,74 @@ type DeadlineBinding = {
 
 const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 
-function overtimeBody(title: string, phase: string, dueAt: number, now: number): string {
+const warnedInTurn = new WeakMap<SessionManager, Set<string>>();
+
+function markWarnedInTurn(manager: SessionManager, budgetId: string): void {
+	let budgets = warnedInTurn.get(manager);
+	if (budgets === undefined) {
+		budgets = new Set();
+		warnedInTurn.set(manager, budgets);
+	}
+	budgets.add(budgetId);
+}
+
+function unmarkWarnedInTurn(manager: SessionManager, budgetId: string): void {
+	warnedInTurn.get(manager)?.delete(budgetId);
+}
+
+function clearWarnedInTurn(manager: SessionManager): void {
+	warnedInTurn.delete(manager);
+}
+
+export function wasOvertimeWarnedInTurn(manager: SessionManager, budgetId: string): boolean {
+	return warnedInTurn.get(manager)?.has(budgetId) === true;
+}
+
+function overtimeBody(
+	title: string,
+	phase: string,
+	estimatedMinutes: number,
+	dueAt: number,
+	now: number,
+	agentKind: "main" | "sub",
+	streak: OvertimeStreak,
+): string {
+	const dueClock = formatClock(dueAt, now);
+	const nowClock = formatClock(now, now);
+	const safeTitle = escapeXmlText(title);
+	const safePhase = escapeXmlText(JSON.stringify(phase));
+	const header =
+		streak.count >= 2 && streak.previous !== null
+			? `REPEAT OVERTIME FAILURE (#${streak.count}; previous: "${escapeXmlText(streak.previous.title)}" at ${formatClock(streak.previous.warnedAt, now)}): todo item "${safeTitle}" missed its ${dueClock} deadline (${estimatedMinutes} min estimate; now ${nowClock}).`
+			: `OVERTIME FAILURE: todo item "${safeTitle}" missed its ${dueClock} deadline (${estimatedMinutes} min estimate; now ${nowClock}).`;
+	const escalation =
+		streak.count >= 3
+			? `\nSTOP THE LOOP: ${streak.count} consecutive overruns prove the current approach is broken. Splitting into another item and resuming the same wait/retry loop is unacceptable — take a concrete structural intervention now or escalate the recurring bottleneck directly to ${agentKind === "sub" ? "your parent" : "the user"}.`
+			: streak.count === 2
+				? "\nESCALATION: This is overrun #2. A second overrun means the previous response did not remove the bottleneck — you MUST change how this work runs before continuing."
+				: "";
+	const ownership =
+		agentKind === "sub"
+			? "As a subagent, you MUST surface this overrun, the verified blocker, and your change of approach to your parent — do not silently burn more budget."
+			: "Do not passively wait: inspect running workers/jobs (proc://, the slowest child's history://, live logs) and check whether completed partial outputs can be processed now instead of blocking on a full swarm/job finish. If the root cause is still unproven, consult a subagent or escalate to the user.";
 	return `${currentTimeLine(now)}
-SERIOUS: todo item "${escapeXmlText(title)}" is past its target completion time of ${formatClock(dueAt, now)} (overdue as of ${formatClock(now, now)}). An overrun means the plan or the approach is wrong; treat it as a serious problem, not a note to acknowledge and move past.
-Before any other step on this task, investigate why it overran:
-1. Check the evidence: what this item's work actually took, what is still missing, and what blocked, slowed or expanded it.
-2. Decide whether the approach must change. If the cause is unclear, discuss it with a subagent; if you are a subagent, raise it with your parent.
-3. In your next message, state the cause you found and the approach you will take from here.
-This item's estimate is closed: estimate on it is rejected. If the work needs more time, add the remaining work as new items with add (phase ${escapeXmlText(JSON.stringify(phase))}), each within the per-item limit, then continue with them.
-Do not lower the expected outcome, acceptance criteria or quality, and do not reset the list or remove and recreate this item to escape the overrun.`;
+${header}${escalation}
+Presume the plan or execution approach is at fault. "Estimate was too tight", "scope grew", or "still waiting on swarm/jobs/tests" are NOT valid excuses to continue unchanged.
+Mandatory protocol before continuing (wait is blocked until a real inspection or corrective tool succeeds; calling todo alone does not unlock wait):
+1. Audit the bottleneck from live evidence: measure what actually consumed time, inspect active jobs/subagents for stalls, drift, or wasted work, and check what partial outputs are already ready to act on now.
+2. Change the approach to cut waste or unblock progress (e.g., cap/redirect straggler workers, consume finished outputs in parallel instead of waiting, isolate and fix slow/flaky root causes instead of retrying, or narrow out-of-scope work). ${ownership}
+3. Report visibly to ${agentKind === "sub" ? "your parent/user" : "the user"} in assistant text (or out://) — NOT only in todo.explain or private thinking — stating: (a) the verified bottleneck, (b) the concrete change you are making now, and (c) what remains.
+4. Only AFTER steps 1-3, update todo: this item's estimate is closed (estimate is rejected). Add genuinely remaining work as new items with add (phase ${safePhase}), each within the per-item limit, with estimates grounded in measured timings — never split just to reset the clock.
+Do not lower expected outcome, acceptance criteria, or quality, and do not reset the list or drop/recreate this item to hide the overrun.`;
+}
+
+function waitBlockReason(audit: OvertimeRecord, streak: OvertimeStreak, agentKind: "main" | "sub"): string {
+	const repeat = streak.count >= 2 ? ` (overrun #${streak.count})` : "";
+	const inspect =
+		agentKind === "sub"
+			? "inspect the active blocker (proc://, logs, or diagnostic command) or report the overrun to your parent"
+			: "inspect the live bottleneck (e.g., read proc://, the slowest child's history://, or live logs), intervene (e.g., swarm_message), or report visibly via out://";
+	return `wait is blocked after overtime on "${audit.title}"${repeat}: calling todo alone does not clear an overrun. Before waiting again, complete at least one real inspection or corrective action (${inspect}), and state the verified bottleneck and your approach change visibly to ${agentKind === "sub" ? "your parent/user" : "the user"}.`;
 }
 
 function minutesText(minutes: number): string {
@@ -73,6 +142,7 @@ export function registerOvertime(pi: ExtensionAPI): void {
 	};
 	const stop = (): void => {
 		if (active !== undefined) {
+			clearWarnedInTurn(active.session.sessionManager);
 			cancelTimer(active);
 			active = undefined;
 		}
@@ -86,7 +156,7 @@ export function registerOvertime(pi: ExtensionAPI): void {
 		}
 		try {
 			const project = readProjectConfig(pi.logger, binding.ctx.cwd);
-			if (project.kind === "invalid" || !project.config.effects.overtime) {
+			if (project.kind === "invalid" || !project.config.effects.overtime || !tracksOvertime(binding.session, binding.ctx.agent, project)) {
 				cancelTimer(binding);
 				return;
 			}
@@ -98,6 +168,7 @@ export function registerOvertime(pi: ExtensionAPI): void {
 			const now = Date.now();
 			const waiting = facts.waits.some((wait) => wait.end === null);
 			let nextDeadline: number | undefined;
+			let emittedInPass = 0;
 			if (state.kind === "list" && !waiting) {
 				for (const phase of state.phases) {
 					for (const item of phase.items) {
@@ -111,16 +182,20 @@ export function registerOvertime(pi: ExtensionAPI): void {
 						}
 						const elapsedMs = elapsedOf(item.progress, now, facts.waits);
 						const details = { budgetId: estimate.budgetId, title: item.title, estimatedMinutes: estimate.minutes, elapsedMs, dueAt: due };
+						const streak = overtimeStreak(facts.overtimeHistory, facts.overtimesSinceUserMessage + emittedInPass, now, true);
 						try {
 							const notice = deltas.atPrompt(binding.ctx, {
 								kind: "text",
-								body: overtimeBody(item.title, phase.name, due, now),
+								body: overtimeBody(item.title, phase.name, estimate.minutes, due, now, binding.ctx.agent.kind, streak),
 							});
 							if (notice === undefined) continue;
 							pending.add(estimate.budgetId);
+							markWarnedInTurn(binding.session.sessionManager, estimate.budgetId);
+							emittedInPass++;
 							pi.sendMessage({ ...notice.message, display: true, details }, { deliverAs: "aside" });
 						} catch (error) {
 							pending.delete(estimate.budgetId);
+							unmarkWarnedInTurn(binding.session.sessionManager, estimate.budgetId);
 							throw error;
 						}
 					}
@@ -176,8 +251,36 @@ export function registerOvertime(pi: ExtensionAPI): void {
 		active.run = "working";
 		changed();
 	});
+	pi.on("tool_call", (event, ctx) => {
+		if (event.toolName !== "wait") return undefined;
+		try {
+			const session = sessionOf(ctx.agent.id);
+			if (session === undefined) return undefined;
+			const project = readProjectConfig(pi.logger, ctx.cwd);
+			if (project.kind === "invalid" || !project.config.effects.overtime) return undefined;
+			if (!tracksOvertime(session, ctx.agent, project)) return undefined;
+			if (roundOf(liveState(session)) !== "open") return undefined;
+			const facts = branchFacts(session.sessionManager);
+			if (facts.pendingOvertimeAudit === null) return undefined;
+			const streak = overtimeStreak(facts.overtimeHistory, facts.overtimesSinceUserMessage, Date.now());
+			return {
+				block: true,
+				reason: waitBlockReason(facts.pendingOvertimeAudit, streak, ctx.agent.kind),
+			} satisfies ToolCallEventResult;
+		} catch (error) {
+			pi.logger.warn("todo-ng overtime wait gate failed", { error: errorText(error) });
+			return undefined;
+		}
+	});
 	pi.on("tool_result", (event) => {
-		if (event.toolName === "ask" || event.toolName === "todo") changed();
+		if (event.toolName === "ask" || event.toolName === "todo") {
+			changed();
+			return;
+		}
+		const binding = active;
+		if (binding?.timer !== undefined && binding.timer.deadline <= Date.now()) {
+			reschedule(binding);
+		}
 	});
 	pi.on("message_end", (event) => {
 		if (event.message.role === "toolResult" && (event.message.toolName === "ask" || event.message.toolName === "todo")) changed();
@@ -192,6 +295,9 @@ export function registerOvertime(pi: ExtensionAPI): void {
 		binding.run = "settled";
 		cancelTimer(binding);
 	});
-	pi.on("turn_start", () => deltas.turnStarted());
+	pi.on("turn_start", () => {
+		deltas.turnStarted();
+		if (active !== undefined) clearWarnedInTurn(active.session.sessionManager);
+	});
 	pi.on("session_shutdown", stop);
 }

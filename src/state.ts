@@ -14,6 +14,7 @@ export const TODO_NG_RESULT_MARK = "todoMore";
 export const REMINDER_TYPE = `${TODO_NG_ENTRY_TYPE}.reminder`;
 
 export const OVERTIME_TYPE = `${TODO_NG_ENTRY_TYPE}.overtime`;
+export const REPEAT_OVERTIME_WINDOW_MS = 2 * 60 * 60_000;
 export const overtimeDetailsSchema = z.object({
 	budgetId: z.string(),
 	title: z.string(),
@@ -21,6 +22,35 @@ export const overtimeDetailsSchema = z.object({
 	elapsedMs: z.number(),
 	dueAt: z.number().optional(),
 });
+
+export type OvertimeRecord = {
+	readonly budgetId: string;
+	readonly title: string;
+	readonly estimatedMinutes: number;
+	readonly elapsedMs: number;
+	readonly dueAt: number;
+	readonly warnedAt: number;
+};
+
+export type OvertimeStreak = {
+	readonly count: number;
+	readonly windowCount: number;
+	readonly sinceUserCount: number;
+	readonly previous: OvertimeRecord | null;
+};
+
+export function overtimeStreak(history: readonly OvertimeRecord[], sinceUser: number, now: number, pendingNew = false): OvertimeStreak {
+	const recent = history.filter((record) => record.warnedAt <= now && now - record.warnedAt <= REPEAT_OVERTIME_WINDOW_MS);
+	const extra = pendingNew ? 1 : 0;
+	const windowCount = recent.length + extra;
+	const sinceUserCount = sinceUser + extra;
+	return {
+		count: Math.max(windowCount, sinceUserCount),
+		windowCount,
+		sinceUserCount,
+		previous: history.at(-1) ?? null,
+	};
+}
 
 export const planningDeliverySchema = z.object({ key: z.string(), overdue: z.array(z.string()).optional() });
 
@@ -445,6 +475,20 @@ export function overdueItems(
 ): TodoItem[] {
 	if (state.kind === "empty") return [];
 	return state.phases.flatMap((phase) => phase.items.filter((item) => isItemOverdue(item, now, waits, warned)));
+}
+
+export function overdueRepeatCount(
+	items: readonly TodoItem[],
+	now: number,
+	waits: readonly AskWait[],
+	warned: ReadonlySet<string>,
+	history: readonly OvertimeRecord[],
+	sinceUser: number,
+): number {
+	const unwarnedOverdue = items.some(
+		(item) => item.estimate.kind === "estimated" && !warned.has(item.estimate.budgetId) && isItemOverdue(item, now, waits, warned),
+	);
+	return overtimeStreak(history, sinceUser, now, unwarnedOverdue).count;
 }
 
 export function goalLines(goal: TodoGoal): string[] {

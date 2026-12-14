@@ -456,5 +456,15 @@ describe("overdue directives across host reminders and continuation", () => {
 		expect(onContinuation.kind === "remind" ? onContinuation.text : "").toContain("Overdue active item(s) (1):");
 		const offContinuation = continuation(own, { enabled: false });
 		expect(offContinuation.kind === "remind" ? offContinuation.text : "").not.toContain("Overdue active item(s)");
+
+		manager.appendCustomMessageEntry("mouriya.omp.todo-more.overtime", "first", true, {
+			budgetId: "prior-budget",
+			title: "Earlier task",
+			estimatedMinutes: 5,
+			elapsedMs: 300_000,
+			dueAt: t0 + 5 * 60_000,
+		});
+		const repeated = contextMessages([nudge()], own, true);
+		expect(JSON.stringify(repeated?.[0])).toContain("Overdue active item(s) (1) [REPEAT #2]:");
 	});
 });

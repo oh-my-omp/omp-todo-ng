@@ -469,7 +469,7 @@ describe("planning injection granularity, deduplication and recovery", () => {
 		const midTurn = await afterTool("read");
 		expect(midTurn?.additionalContext).toContain("Overdue active item(s) (1):");
 		expect(midTurn?.additionalContext).toContain('[t2] "Active task"');
-		expect(midTurn?.additionalContext).toContain("Investigate why it overran");
+		expect(midTurn?.additionalContext).toContain("Presume the approach is at fault");
 		persistAdditionalContext(midTurn);
 
 		expect(await afterTool("bash")).toBeUndefined();
