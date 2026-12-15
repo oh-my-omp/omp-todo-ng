@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.13] - 2026-12-15
+
 ### Changed
 
 - Overtime warnings, `Overdue active item(s)` directives and the overtime estimate-lock refusal now default to assuming the plan or execution approach is at fault (`OVERTIME FAILURE`), explicitly reject tight-estimate/external-wait excuses and split-and-wait snoozing, require live bottleneck inspection, strategy change and a visible report in assistant text (or `out://`) before adding remaining items, and tailor ownership guidance separately for `main` sessions vs `sub` agents.
