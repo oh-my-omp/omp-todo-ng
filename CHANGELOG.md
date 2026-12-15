@@ -4,6 +4,7 @@
 
 ### Changed
 
+- Updated the shared copy of `tool-entry.ts` to oh-my-omp/shared@cdfac9e.
 - Shortened the `todo` tool description to one sentence under 100 characters; the per-item `leafMaxMinutes` limit and read-only inspection are now stated only in the `minutes` and `view` field descriptions
 
 ## [0.4.13] - 2026-12-15
