@@ -25,8 +25,7 @@ import { hasTodoMutation, parametersSchema, parseTodoParams } from "./protocol.t
 import { DEFAULT_SETTINGS } from "./settings.ts";
 import { type AskWait, hostPhases, phaseSlug, TODO_NG_RESULT_MARK, type TodoNgSnapshot, type TodoNgState, toSnapshot } from "./state.ts";
 
-export const DESCRIPTION =
-	"Manage phased todos with goal, per-item time budgets (each at most the leafMaxMinutes setting), and status. Use for work changes (not Q&A). Call todo({}) or todo({ view }) to inspect.";
+export const DESCRIPTION = "Manage phased todos with a goal, minute budgets and status; use it for work changes, not Q&A.";
 
 export const RESULT_OPS = [...OPS, "batch", "view"] as const;
 export { parametersSchema };
