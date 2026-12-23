@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-23
+
 ### Added
 
 - A subagent's overrun todo item is reported on the event bus as `omp-todo-ng:overtime` at 1, 2, 4, 8… times its estimate, with the item's transcript spans, so omp-subagent-ng can notify the direct parent; the subagent's warning says whether the parent received it
