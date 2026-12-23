@@ -17,6 +17,7 @@ import { tracksTodo } from "./src/scope.ts";
 import { parentCwdOf, sessionOf } from "./src/session.ts";
 import { readSettings } from "./src/settings.ts";
 import { initializeTernPlugin } from "./src/tern-plugin-install.ts";
+import { registerTodoUrl } from "./src/todo-url.ts";
 import { DESCRIPTION, parametersSchema, runTodo, type TodoNgDetails } from "./src/tool.ts";
 import { registerUi } from "./src/ui.ts";
 
@@ -124,4 +125,5 @@ export default async function todoNg(pi: ExtensionAPI): Promise<void> {
 	registerUi(pi);
 	await initializeTernPlugin();
 	registerReviewApi(pi);
+	registerTodoUrl(pi);
 }

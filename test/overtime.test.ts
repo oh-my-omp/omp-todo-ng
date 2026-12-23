@@ -20,6 +20,12 @@ import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
 import { resolveChildren, type UiNode } from "@oh-my-pi/pi-tui";
 import { enterCompactionBarrier, releaseCompactionBarrier } from "../omomp-shared/compact-handoff.ts";
 import { stubExtensionApi, stubExtensionContext } from "../omomp-shared/host-stub.ts";
+import {
+	parseTodoOvertimeReport,
+	TODO_OVERTIME_EVENT,
+	type TodoOvertime,
+	type TodoOvertimeOutcome,
+} from "../omomp-shared/todo-overtime.ts";
 import { foldBranch } from "../src/branch.ts";
 import { commitTodoState } from "../src/commit.ts";
 import { registerOvertime, renderOvertime } from "../src/overtime.ts";
@@ -131,7 +137,7 @@ class DeadlineClock {
 			setSystemTime(this.now);
 			this.#scheduled.delete(handle);
 			timer.run();
-			await Promise.resolve();
+			for (let tick = 0; tick < 5; tick++) await Promise.resolve();
 		}
 		this.now = target;
 		setSystemTime(this.now);
@@ -169,6 +175,8 @@ class SchedulerFixture {
 	readonly handlers: HostHandlers = new Map();
 	readonly renderers = new Map<string, MessageRenderer>();
 	idle = true;
+	holdAsides = false;
+	readonly #held: (() => void)[] = [];
 	manager = SessionManager.inMemory("/tmp/overtime-regression");
 	phases: HostTodoPhase[] = [];
 
@@ -198,7 +206,11 @@ class SchedulerFixture {
 		sendMessage: ((message, options) => {
 			if (typeof message === "string") throw new Error("Expected a structured overtime warning");
 			this.deliveries.push(options);
-			this.manager.appendCustomMessageEntry(message.customType, message.content, message.display, message.details, message.attribution);
+			const append = (): void => {
+				this.manager.appendCustomMessageEntry(message.customType, message.content, message.display, message.details, message.attribution);
+			};
+			if (this.holdAsides) this.#held.push(append);
+			else append();
 		}) satisfies ExtensionAPI["sendMessage"],
 		logger: hostLogger((message) => {
 			this.errors.push(message);
@@ -219,6 +231,11 @@ class SchedulerFixture {
 		});
 		registerOvertime(this.api);
 		if (withPlanning) registerPlanning(this.api);
+	}
+
+	releaseAsides(): void {
+		this.holdAsides = false;
+		for (const append of this.#held.splice(0)) append();
 	}
 
 	async emit(event: ExtensionEvent): Promise<unknown> {
@@ -317,27 +334,31 @@ class SchedulerFixture {
 }
 
 describe("overtime deadline scheduling", () => {
-	test("stays quiet until the deadline and journals exactly one warning", async () => {
-		await withScheduler(async (fixture) => {
-			await fixture.append(estimatedState());
-			expect(fixture.clock.deadlines).toEqual([epoch + 60_000]);
-			const originalCallback = fixture.clock.captureNext();
-			await fixture.clock.advanceTo(epoch + 59_999);
-			expect(warnings(fixture.manager)).toEqual([]);
-			await fixture.clock.advanceTo(epoch + 60_000);
-			expect(warningDetails(fixture.manager)).toMatchObject({
-				budgetId: "original-budget",
-				title,
-				estimatedMinutes: 1,
-				elapsedMs: 60_000,
-			});
-			originalCallback();
-			await fixture.append(stateOfManager(fixture.manager));
-			await fixture.emit({ type: "session_switch", reason: "resume", previousSessionFile: undefined });
-			await fixture.clock.advanceTo(epoch + 180_000);
-			expect(warnings(fixture.manager)).toHaveLength(1);
-			expect(fixture.clock.deadlines).toEqual([]);
-		});
+	test("a main session stays quiet until the deadline and journals exactly one warning", async () => {
+		await withScheduler(
+			async (fixture) => {
+				await fixture.append(estimatedState());
+				expect(fixture.clock.deadlines).toEqual([epoch + 60_000]);
+				const originalCallback = fixture.clock.captureNext();
+				await fixture.clock.advanceTo(epoch + 59_999);
+				expect(warnings(fixture.manager)).toEqual([]);
+				await fixture.clock.advanceTo(epoch + 60_000);
+				expect(warningDetails(fixture.manager)).toMatchObject({
+					budgetId: "original-budget",
+					title,
+					estimatedMinutes: 1,
+					elapsedMs: 60_000,
+				});
+				originalCallback();
+				await fixture.append(stateOfManager(fixture.manager));
+				await fixture.emit({ type: "session_switch", reason: "resume", previousSessionFile: undefined });
+				await fixture.clock.advanceTo(epoch + 180_000);
+				expect(warnings(fixture.manager)).toHaveLength(1);
+				expect(fixture.clock.deadlines).toEqual([]);
+			},
+			undefined,
+			mainAgent,
+		);
 	});
 
 	test("time spent waiting on the user in ask is not work time", async () => {
@@ -410,7 +431,7 @@ describe("overtime deadline scheduling", () => {
 			expect(warnings(fixture.manager)).toEqual([]);
 			await fixture.clock.advanceTo(epoch + 60_000);
 			expect(warningDetails(fixture.manager)).toMatchObject({ budgetId: "revised-budget", estimatedMinutes: 1, elapsedMs: 60_000 });
-			await fixture.clock.advanceTo(epoch + 180_000);
+			await fixture.clock.advanceTo(epoch + 119_999);
 			obsoleteCallback();
 			expect(warnings(fixture.manager)).toHaveLength(1);
 		});
@@ -513,7 +534,7 @@ describe("overtime deadline scheduling", () => {
 			expect(warnings(fixture.manager)).toEqual([]);
 
 			releaseCompactionBarrier(fixture.manager);
-			await Promise.resolve();
+			for (let tick = 0; tick < 5; tick++) await Promise.resolve();
 
 			expect(warningDetails(fixture.manager)).toMatchObject({
 				budgetId: "original-budget",
@@ -597,11 +618,89 @@ describe("overtime deadline scheduling", () => {
 				await fixture.append(estimatedState(1, "sub-b1"));
 				await fixture.clock.advanceTo(epoch + 60_000);
 				const [warning] = warnings(fixture.manager);
-				expect(warning?.content).toContain("As a subagent, you MUST surface this overrun");
-				expect(warning?.content).not.toContain("If the cause is unclear");
+				expect(warning?.content).toContain("Your parent has NOT been notified of this overrun; report it through `write agent://parent`");
+				expect(warning?.content).not.toContain("out://");
 			},
 			undefined,
 			subAgent,
+		);
+	});
+
+	const listenTo = (fixture: SchedulerFixture, outcome: TodoOvertimeOutcome = "delivered"): TodoOvertime[] => {
+		const seen: TodoOvertime[] = [];
+		fixture.api.events.on(TODO_OVERTIME_EVENT, (value) => {
+			const report = parseTodoOvertimeReport(value);
+			if (report === undefined) return;
+			seen.push(report.overtime);
+			report.take(Promise.resolve(outcome));
+		});
+		return seen;
+	};
+
+	test("reports a subagent's item at 1, 2 and 4 times its estimate as one overrun, and stops once it is completed", async () => {
+		await withScheduler(async (fixture) => {
+			const seen = listenTo(fixture);
+			fixture.appendToolResult("read");
+			const start = fixture.manager.getLeafId();
+			await fixture.append(estimatedState(1, "repeat-b1"));
+			await fixture.clock.advanceTo(epoch + 59_999);
+			expect(seen).toEqual([]);
+			await fixture.clock.advanceTo(epoch + 5 * 60_000);
+			expect(seen.map(({ notice, overrun, elapsedMs }) => ({ notice, overrun, elapsedMs }))).toEqual([
+				{ notice: 1, overrun: 1, elapsedMs: 60_000 },
+				{ notice: 2, overrun: 1, elapsedMs: 120_000 },
+				{ notice: 3, overrun: 1, elapsedMs: 240_000 },
+			]);
+			expect(seen[0]).toMatchObject({ agentId: fixture.agentId, phase: "Delivery", title, estimatedMinutes: 1 });
+			expect(seen[2]?.spans).toEqual([{ start: String(start), end: null }]);
+			const sent = warnings(fixture.manager);
+			expect(sent).toHaveLength(3);
+			expect(sent[0]?.content).toContain("Your parent has already been notified of this overrun automatically");
+			expect(sent[2]?.content).toContain("STILL OVERRUNNING: notice #3 for this same item; 4 min spent against 1 min.");
+			expect(sent[2]?.content).not.toContain("STOP THE LOOP");
+			await fixture.moveTo("completed");
+			await fixture.clock.advanceTo(epoch + 20 * 60_000);
+			expect(seen).toHaveLength(3);
+			await fixture.append(estimatedState(1, "repeat-b2", fixture.clock.now));
+			await fixture.clock.advanceTo(epoch + 21 * 60_000);
+			expect(seen.at(-1)).toMatchObject({ notice: 1, overrun: 2 });
+		});
+	});
+
+	test("keeps reporting to the parent while the subagent has one unread warning", async () => {
+		await withScheduler(async (fixture) => {
+			const seen = listenTo(fixture);
+			await fixture.append(estimatedState(1, "unread-b1"));
+			fixture.holdAsides = true;
+			await fixture.clock.advanceTo(epoch + 4 * 60_000);
+			expect(seen.map(({ notice }) => notice)).toEqual([1, 2, 3]);
+			expect(fixture.deliveries).toHaveLength(1);
+			fixture.releaseAsides();
+			await fixture.toolEnd("bash");
+			expect(warnings(fixture.manager)).toHaveLength(1);
+			await fixture.clock.advanceTo(epoch + 8 * 60_000);
+			expect(seen.map(({ notice }) => notice)).toEqual([1, 2, 3, 4]);
+			expect(warnings(fixture.manager)).toHaveLength(2);
+		});
+	});
+
+	test("tells the subagent its parent was not reached, and never reports or repeats a main session's overrun", async () => {
+		await withScheduler(async (fixture) => {
+			listenTo(fixture, "undelivered");
+			await fixture.append(estimatedState(1, "unreached"));
+			await fixture.clock.advanceTo(epoch + 60_000);
+			expect(warnings(fixture.manager)[0]?.content).toContain("Your parent has NOT been notified of this overrun");
+		});
+		await withScheduler(
+			async (fixture) => {
+				const seen = listenTo(fixture);
+				await fixture.append(estimatedState(1, "report-main"));
+				await fixture.clock.advanceTo(epoch + 8 * 60_000);
+				expect(warnings(fixture.manager)).toHaveLength(1);
+				expect(seen).toEqual([]);
+			},
+			undefined,
+			mainAgent,
 		);
 	});
 

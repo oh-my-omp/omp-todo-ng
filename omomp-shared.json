@@ -8,8 +8,10 @@
 		"host-probe.ts",
 		"host-stub.ts",
 		"i18n.ts",
+		"internal-url.ts",
 		"omp-trace.ts",
 		"tern-plugin.ts",
+		"todo-overtime.ts",
 		"todo-read.ts",
 		"tool-entry.ts",
 		"ui-e2e.ts"

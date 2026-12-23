@@ -157,7 +157,7 @@ export function overdueLines(items: readonly TodoItem[], now: number, waits: rea
 	});
 	const repeatTag = (overtime.repeatCount ?? 0) >= 2 ? ` [REPEAT #${overtime.repeatCount}]` : "";
 	return [
-		`Overdue active item(s) (${overdue.length})${repeatTag}: ${labels.join(", ")}. Presume the approach is at fault — do NOT excuse as tight estimate or external wait, and do NOT just split and wait. Inspect live bottlenecks (proc://, slowest subagent history://, logs), change execution strategy to remove the bottleneck, report cause and change visibly in assistant text (or out://), and only then add remaining work with add (estimate is closed). Do not lower scope, criteria, or quality.`,
+		`Overdue active item(s) (${overdue.length})${repeatTag}: ${labels.join(", ")}. Presume the approach is at fault — do NOT excuse as tight estimate or external wait, and do NOT just split and wait. Inspect live bottlenecks (proc://, slowest subagent history://, logs), change execution strategy to remove the bottleneck, report cause and change visibly (main agent: assistant text or out://; subagent: \`write agent://parent\`), and only then add remaining work with add (estimate is closed). Do not lower scope, criteria, or quality.`,
 	];
 }
 

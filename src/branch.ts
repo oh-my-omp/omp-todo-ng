@@ -2,6 +2,7 @@ import { z } from "@oh-my-pi/omptype/zod";
 import type { SessionEntry, SessionManager } from "@oh-my-pi/pi-coding-agent";
 import { SESSION_EXIT_CUSTOM_TYPE, TOOL_EXECUTION_START_CUSTOM_TYPE } from "@oh-my-pi/pi-coding-agent/session/exit-diagnostics";
 import type { TodoPhase as HostTodoPhase } from "@oh-my-pi/pi-coding-agent/tools/details/todo";
+import type { TodoSpan } from "../omomp-shared/todo-overtime.ts";
 import {
 	type AskWait,
 	type BranchRecord,
@@ -16,6 +17,7 @@ import {
 	REMINDER_TYPE,
 	recordOf,
 	semanticStateKey,
+	type TodoItem,
 	type TodoNgState,
 	type TodoNotes,
 } from "./state.ts";
@@ -29,11 +31,16 @@ export type PlanningFacts = {
 	readonly recovered: boolean;
 };
 
+type ItemTrack = { readonly title: string; readonly startedAt: number | null; readonly spans: readonly TodoSpan[] };
+
 export type BranchFacts = {
 	readonly state: TodoNgState;
 	readonly notes: TodoNotes;
 	readonly waits: readonly AskWait[];
+	readonly tracks: ReadonlyMap<string, ItemTrack>;
+	readonly lastMessageId: string | null;
 	readonly overtimeWarned: ReadonlySet<string>;
+	readonly overtimeMultiples: ReadonlyMap<string, number>;
 	readonly overtimeHistory: readonly OvertimeRecord[];
 	readonly overtimesSinceUserMessage: number;
 	readonly pendingOvertimeAudit: OvertimeRecord | null;
@@ -50,7 +57,10 @@ type Accumulator = {
 	state: TodoNgState;
 	readonly openAsks: Map<string, number>;
 	readonly closedWaits: AskWait[];
+	tracks: ReadonlyMap<string, ItemTrack>;
+	lastMessageId: string | null;
 	readonly overtimeWarned: Set<string>;
+	readonly overtimeMultiples: Map<string, number>;
 	readonly overtimeHistory: OvertimeRecord[];
 	overtimesSinceUserMessage: number;
 	pendingOvertimeAudit: OvertimeRecord | null;
@@ -70,7 +80,10 @@ function emptyAccumulator(): Accumulator {
 		state: EMPTY,
 		openAsks: new Map(),
 		closedWaits: [],
+		tracks: new Map(),
+		lastMessageId: null,
 		overtimeWarned: new Set(),
+		overtimeMultiples: new Map(),
 		overtimeHistory: [],
 		overtimesSinceUserMessage: 0,
 		pendingOvertimeAudit: null,
@@ -107,16 +120,42 @@ function foldAsk(acc: Accumulator, entry: SessionEntry): void {
 	}
 }
 
+function spansAfter(spans: readonly TodoSpan[], running: boolean, at: string | null): readonly TodoSpan[] {
+	const last = spans.at(-1);
+	const open = last !== undefined && last.end === null;
+	if (running === open || at === null) return spans;
+	return open ? [...spans.slice(0, -1), { start: last.start, end: at }] : [...spans, { start: at, end: null }];
+}
+
+function foldTracks(acc: Accumulator): void {
+	const tracks = new Map<string, ItemTrack>();
+	for (const item of acc.state.kind === "empty" ? [] : acc.state.phases.flatMap((phase) => phase.items)) {
+		const { status, startedAt } = item.progress;
+		const known = acc.tracks.get(item.id);
+		const spans = known !== undefined && known.title === item.title && known.startedAt === startedAt ? known.spans : [];
+		tracks.set(item.id, { title: item.title, startedAt, spans: spansAfter(spans, status === "in_progress", acc.lastMessageId) });
+	}
+	acc.tracks = tracks;
+}
+
+export function spansOf(facts: Pick<BranchFacts, "tracks" | "lastMessageId">, item: TodoItem): readonly TodoSpan[] {
+	const known = facts.tracks.get(item.id);
+	const spans = known?.title === item.title ? known.spans : [];
+	return spansAfter(spans, item.progress.status === "in_progress", facts.lastMessageId);
+}
+
 function foldState(acc: Accumulator, entry: SessionEntry, record: BranchRecord | undefined): void {
 	if (record === undefined) return;
 	switch (record.kind) {
 		case "notes":
 			acc.notes = record.notes;
 			acc.state = joinHost(acc.phases, acc.notes);
+			foldTracks(acc);
 			return;
 		case "phases":
 			acc.phases = record.phases;
 			acc.state = joinHost(acc.phases, acc.notes);
+			foldTracks(acc);
 			break;
 		case "view":
 			break;
@@ -183,20 +222,24 @@ function foldMessages(acc: Accumulator, entry: SessionEntry): void {
 	if (entry.customType === OVERTIME_TYPE) {
 		const parsed = overtimeDetailsSchema.safeParse(entry.details);
 		if (parsed.success) {
-			acc.overtimeWarned.add(parsed.data.budgetId);
+			const { budgetId } = parsed.data;
+			const repeated = acc.overtimeWarned.has(budgetId);
+			acc.overtimeWarned.add(budgetId);
+			acc.overtimeMultiples.set(budgetId, Math.max(acc.overtimeMultiples.get(budgetId) ?? 0, parsed.data.multiple ?? 1));
 			const parsedTs = Date.parse(entry.timestamp);
 			const warnedAt = Number.isFinite(parsedTs) ? parsedTs : (parsed.data.dueAt ?? 0);
 			const record: OvertimeRecord = {
-				budgetId: parsed.data.budgetId,
+				budgetId,
 				title: parsed.data.title,
 				estimatedMinutes: parsed.data.estimatedMinutes,
 				elapsedMs: parsed.data.elapsedMs,
 				dueAt: parsed.data.dueAt ?? warnedAt,
 				warnedAt,
 			};
+			acc.pendingOvertimeAudit = record;
+			if (repeated) return;
 			acc.overtimeHistory.push(record);
 			acc.overtimesSinceUserMessage++;
-			acc.pendingOvertimeAudit = record;
 		}
 	}
 }
@@ -208,6 +251,7 @@ function foldEntry(acc: Accumulator, entry: SessionEntry): void {
 	foldPlanning(acc, entry);
 	foldModels(acc, entry, record);
 	foldMessages(acc, entry);
+	if (entry.type === "message") acc.lastMessageId = entry.id;
 }
 
 function foldFrom(acc: Accumulator, entries: readonly SessionEntry[]): void {
@@ -228,7 +272,10 @@ function factsOf(acc: Accumulator): BranchFacts {
 		state: acc.state,
 		notes: acc.notes,
 		waits: waitsOf(acc),
+		tracks: acc.tracks,
+		lastMessageId: acc.lastMessageId,
 		overtimeWarned: acc.overtimeWarned,
+		overtimeMultiples: acc.overtimeMultiples,
 		overtimeHistory: acc.overtimeHistory,
 		overtimesSinceUserMessage: acc.overtimesSinceUserMessage,
 		pendingOvertimeAudit: acc.pendingOvertimeAudit,

@@ -21,6 +21,7 @@ export const overtimeDetailsSchema = z.object({
 	estimatedMinutes: z.number(),
 	elapsedMs: z.number(),
 	dueAt: z.number().optional(),
+	multiple: z.number().int().positive().optional(),
 });
 
 export type OvertimeRecord = {
