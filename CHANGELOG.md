@@ -2,8 +2,15 @@
 
 ## [Unreleased]
 
+### Added
+
+- A subagent's overrun todo item is reported on the event bus as `omp-todo-ng:overtime` at 1, 2, 4, 8… times its estimate, with the item's transcript spans, so omp-subagent-ng can notify the direct parent; the subagent's warning says whether the parent received it
+- `todo://<id>` reads another agent's todo list, running or finished, and `todo://` lists agents with their progress
+
 ### Changed
 
+- A subagent is warned again when an item reaches 2, 4, 8… times its estimate, never while an earlier warning is unread; repeats for one item do not count as further consecutive overruns
+- A subagent's overtime warning directs its report to `write agent://parent` instead of assistant text or `out://`, which never reach the parent
 - Updated the shared copy of `tool-entry.ts` to oh-my-omp/shared@cdfac9e.
 - Shortened the `todo` tool description to one sentence under 100 characters; the per-item `leafMaxMinutes` limit and read-only inspection are now stated only in the `minutes` and `view` field descriptions
 
