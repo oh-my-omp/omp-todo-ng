@@ -225,7 +225,7 @@ describe("planning gate", () => {
 describe("planning scope", () => {
 	const role = (name: string) => (id: string) => subAgent(id, name);
 
-	test.each(["flow:worker", "task:readonly", "mentor:default", "swarm:orchestrator"])(
+	test.each(["flow:worker", "task:readonly", "mentor:default"])(
 		"a %s subagent with edit gets no planning reminder and edits on an empty list",
 		async (name) => {
 			const { call, prompt, afterTool } = gate(undefined, role(name), ["read", "edit"]);

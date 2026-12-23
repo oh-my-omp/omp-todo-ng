@@ -185,7 +185,7 @@ export function registerOvertime(pi: ExtensionAPI): void {
 				return;
 			}
 			const details = { budgetId, title, estimatedMinutes, elapsedMs, dueAt, multiple };
-			pi.sendMessage({ ...notice.message, display: true, details }, { deliverAs: "aside" });
+			pi.sendMessage({ ...notice.message, display: true, details }, { deliverAs: "aside", triggerTurn: audience.kind === "sub" });
 		} catch (error) {
 			pending.delete(budgetId);
 			unmarkWarnedInTurn(manager, budgetId);

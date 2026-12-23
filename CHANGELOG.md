@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Changed
+
+- `swarm:orchestrator` tracks todo like other subagents: it gets `todo`, planning reminders and overtime warnings, and its overruns are reported to its parent
+- A subagent's overtime warning wakes it when it is idle and waiting for its own children, instead of staying unread until the next result
+
 ## [0.5.0] - 2026-12-23
 
 ### Added

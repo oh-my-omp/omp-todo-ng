@@ -5,7 +5,6 @@ const STATELESS_ROLES: Readonly<Record<string, true>> = {
 	"task:free": true,
 	"task:readonly": true,
 	"mentor:default": true,
-	"swarm:orchestrator": true,
 	"ssot:reviewer": true,
 };
 

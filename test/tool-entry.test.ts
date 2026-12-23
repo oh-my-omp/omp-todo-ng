@@ -168,10 +168,7 @@ describe("todo rules behind the omompTool entry", () => {
 		expect(viewResult?.isError).not.toBe(true);
 	});
 
-	test.each(["flow:worker", "task:readonly", "mentor:default", "swarm:orchestrator"])(
-		"a %s subagent with edit does not get todo back",
-		async (name) => {
-			expect(await restoredTools(name)).toEqual([]);
-		},
-	);
+	test.each(["flow:worker", "task:readonly", "mentor:default"])("a %s subagent with edit does not get todo back", async (name) => {
+		expect(await restoredTools(name)).toEqual([]);
+	});
 });

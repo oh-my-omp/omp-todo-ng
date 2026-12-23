@@ -509,6 +509,20 @@ describe("overtime deadline scheduling", () => {
 		});
 	});
 
+	test("an orchestrator paused on its children is warned at its deadline and woken by the warning", async () => {
+		await withScheduler(
+			async (fixture) => {
+				await fixture.append(estimatedState());
+				await fixture.emit({ type: "agent_end", messages: [], willContinue: true, awaitingAsyncWork: true });
+				await fixture.clock.advanceTo(epoch + 60_000);
+				expect(warningDetails(fixture.manager)).toMatchObject({ budgetId: "original-budget", elapsedMs: 60_000 });
+				expect(fixture.deliveries).toEqual([{ deliverAs: "aside", triggerTurn: true }]);
+			},
+			undefined,
+			(id) => subAgent(id, "swarm:orchestrator"),
+		);
+	});
+
 	test("a main session's run end keeps its deadline", async () => {
 		await withScheduler(
 			async (fixture) => {
@@ -571,12 +585,15 @@ describe("overtime deadline scheduling", () => {
 			fixture.idle = true;
 			await fixture.append(estimatedState(1, "idle-budget"));
 			await fixture.clock.advanceTo(epoch + 60_000);
-			expect(fixture.deliveries).toEqual([{ deliverAs: "aside" }]);
+			expect(fixture.deliveries).toEqual([{ deliverAs: "aside", triggerTurn: true }]);
 
 			fixture.idle = false;
 			await fixture.append(estimatedState(1, "busy-budget", fixture.clock.now));
 			await fixture.clock.advanceTo(epoch + 120_000);
-			expect(fixture.deliveries).toEqual([{ deliverAs: "aside" }, { deliverAs: "aside" }]);
+			expect(fixture.deliveries).toEqual([
+				{ deliverAs: "aside", triggerTurn: true },
+				{ deliverAs: "aside", triggerTurn: true },
+			]);
 
 			const emitted = warnings(fixture.manager);
 			expect(emitted).toHaveLength(2);
@@ -765,7 +782,7 @@ describe("overtime deadline scheduling", () => {
 
 	test("stateless subagents and sessions without todo schedule no overtime and never block wait, while todo-only main sessions still track overtime", async () => {
 		const role = (name: string) => (id: string) => subAgent(id, name);
-		for (const name of ["flow:worker", "swarm:orchestrator", "task:readonly", "ssot:reviewer"]) {
+		for (const name of ["flow:worker", "task:readonly", "ssot:reviewer"]) {
 			await withScheduler(
 				async (fixture) => {
 					await fixture.append(estimatedState(1, `stateless-${name}`));
