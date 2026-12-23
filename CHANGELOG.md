@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-23
+
 ### Changed
 
 - `swarm:orchestrator` tracks todo like other subagents: it gets `todo`, planning reminders and overtime warnings, and its overruns are reported to its parent
