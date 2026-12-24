@@ -23,7 +23,16 @@ import { planTransition, runGuards } from "./pipeline.ts";
 import { DEFAULT_PROJECT, type ProjectConfigState, projectConfigProblem } from "./project-config.ts";
 import { hasTodoMutation, parametersSchema, parseTodoParams } from "./protocol.ts";
 import { DEFAULT_SETTINGS } from "./settings.ts";
-import { type AskWait, hostPhases, phaseSlug, TODO_NG_RESULT_MARK, type TodoNgSnapshot, type TodoNgState, toSnapshot } from "./state.ts";
+import {
+	type AskWait,
+	hostPhases,
+	OVERTIME_ANSWERED_TYPE,
+	phaseSlug,
+	TODO_NG_RESULT_MARK,
+	type TodoNgSnapshot,
+	type TodoNgState,
+	toSnapshot,
+} from "./state.ts";
 
 export const DESCRIPTION = "Manage phased todos with a goal, minute budgets and status; use it for work changes, not Q&A.";
 
@@ -38,7 +47,9 @@ export type TodoNgDetails = Omit<TodoToolDetails, "op"> & {
 	more: TodoNgSnapshot;
 };
 
-export type PreviewOutcome = { readonly kind: "state"; readonly state: TodoNgState } | { readonly kind: "rejected" };
+export type PreviewOutcome =
+	| { readonly kind: "state"; readonly state: TodoNgState; readonly adds: boolean }
+	| { readonly kind: "rejected" };
 
 export type PreviewEnv = { readonly leafMaxMinutes: number; readonly project: ProjectConfigState; readonly scope: WorktreeScope };
 
@@ -62,7 +73,7 @@ export function previewTodo(
 	}
 	const parsed = parseTodoParams(normalized);
 	if (parsed.kind === "invalid") return { kind: "rejected" };
-	if (!hasTodoMutation(parsed.params)) return { kind: "state", state: previous };
+	if (!hasTodoMutation(parsed.params)) return { kind: "state", state: previous, adds: false };
 	if (env.project.kind === "invalid") return { kind: "rejected" };
 	const plan = planTransition(
 		parsed.params,
@@ -72,7 +83,12 @@ export function previewTodo(
 		Date.now(),
 	);
 	if (plan.kind === "rejected") return { kind: "rejected" };
-	return { kind: "state", state: plan.patches.reduce((state, patch) => patch(state), plan.transition.planned.next) };
+	const { planned } = plan.transition;
+	return {
+		kind: "state",
+		state: plan.patches.reduce((state, patch) => patch(state), planned.next),
+		adds: planned.changes.some((change) => change.op === "add"),
+	};
 }
 
 const storageOf = (session: TodoSession): "session" | "memory" => (session.sessionManager.getSessionFile() ? "session" : "memory");
@@ -191,6 +207,10 @@ export async function runTodo(session: TodoSession, raw: unknown, env: Partial<T
 	}
 	const next = [...plan.patches, ...outcome.patches].reduce((state, patch) => patch(state), planned.next);
 	commitTodoState(session, next);
+	const audit = facts.pendingOvertimeAudit;
+	if (audit !== null && planned.changes.some((change) => change.op === "add")) {
+		session.sessionManager.appendCustomEntry(OVERTIME_ANSWERED_TYPE, { budgetId: audit.budgetId, warnedAt: audit.warnedAt });
+	}
 	const nextOvertime = overtimeViewOf(overtimeEnabled, next, now, waits, facts);
 	return result(
 		session,

@@ -24,6 +24,9 @@ export const overtimeDetailsSchema = z.object({
 	multiple: z.number().int().positive().optional(),
 });
 
+export const OVERTIME_ANSWERED_TYPE = `${TODO_NG_ENTRY_TYPE}.overtime-answered`;
+export const overtimeAnsweredSchema = z.object({ budgetId: z.string(), warnedAt: z.number() });
+
 export type OvertimeRecord = {
 	readonly budgetId: string;
 	readonly title: string;

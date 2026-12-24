@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- While the todo list is empty or every item is closed, every tool except `read`, `grep`, `glob`, `find` and `todo` is blocked, including `yield`, `ask`, `wait` and edits of `local://` files; `effects.editGate: false` still turns this off
+- After an overtime warning, every tool except `read`, `grep`, `glob`, `find` and `todo` is blocked until a later `todo` call adds at least one new item; this replaces the `wait`-only block that any successful inspection lifted, and `effects.overtime: false` turns it off
+
+### Changed
+
+- Overtime warnings, overdue reminders and the estimate-lock refusal ask for new todo items right after the bottleneck audit, before the approach change and the report
+
+### Fixed
+
+- `edit` and `write` work while `.omp/todo-ng.json` is invalid, so the file can be repaired
+
 ## [0.5.1] - 2026-12-23
 
 ### Changed

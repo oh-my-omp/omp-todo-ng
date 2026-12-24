@@ -2,8 +2,7 @@ import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AgentSession, type ExtensionAgentIdentity, Settings, type ToolCallEventResult } from "@oh-my-pi/pi-coding-agent";
-import { EditTool } from "@oh-my-pi/pi-coding-agent/edit";
+import { AgentSession, type ExtensionAgentIdentity, type ToolCallEventResult } from "@oh-my-pi/pi-coding-agent";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
@@ -54,14 +53,10 @@ function gate(
 	const handlers: HostHandlers = new Map();
 	registerPlanning(stubExtensionApi({ on: collectInto(handlers), events: new EventBus(), logger: hostLogger() }));
 	const manager = SessionManager.inMemory("/tmp/todo-ng-planning-tests");
-	const edit = new EditTool(
-		{ cwd, hasUI: false, getSessionFile: () => null, getSessionSpawns: () => null, settings: Settings.isolated() },
-		"sloppy",
-	);
 	const session = {
 		...hostSession(manager),
-		getToolByName: (name: string) => (name === "edit" ? edit : undefined),
 		getEnabledToolNames: () => [...enabled],
+		getActiveToolNames: () => [...enabled],
 	};
 	const agentId = `planning-gate-${crypto.randomUUID()}`;
 	const agent = identity(agentId);
@@ -98,10 +93,6 @@ function gate(
 		});
 	};
 	return { call, emit, prompt, afterTool, persistPromptMessage, persistAdditionalContext, session, manager };
-}
-
-function sloppyEdit(...paths: string[]): { input: string } {
-	return { input: paths.map((path) => `@@:open ${path}\n@@:find\nold\n@@:rep\nnew\n`).join("") };
 }
 
 const INIT_BLOCK = "Todo is empty.";
@@ -151,10 +142,25 @@ describe("planning gate", () => {
 		expect((await call("edit", { input: "x" }))?.block).toBe(true);
 	});
 
-	test("does not block other tools on an empty list", async () => {
-		const { call } = gate();
-		expect(await call("read", { path: "x" })).toBeUndefined();
+	test.each(["read", "grep", "glob", "find", "todo"])("lets %s through on an empty list and after a closed round", async (tool) => {
+		const { call, session } = gate();
+		expect(await call(tool, {})).toBeUndefined();
+		await runPersisted(session, valid);
+		await runPersisted(session, { drop_ids: ["t1"] });
+		expect(await call(tool, {})).toBeUndefined();
 	});
+
+	test.each(["edit", "write", "bash", "eval", "ast_grep", "web_search", "ask", "wait", "yield", "mcp__any_tool"])(
+		"blocks %s on an empty list and after a closed round, not while an item is open",
+		async (tool) => {
+			const { call, session } = gate();
+			expect((await call(tool, {}))?.reason).toStartWith(INIT_BLOCK);
+			await runPersisted(session, valid);
+			expect(await call(tool, {})).toBeUndefined();
+			await runPersisted(session, { drop_ids: ["t1"] });
+			expect((await call(tool, {}))?.reason).toStartWith(CLOSED_BLOCK);
+		},
+	);
 
 	test("lets edit through once the list has items, and forgets the preview when a turn ends", async () => {
 		const { call, emit, session } = gate();
@@ -178,45 +184,19 @@ describe("planning gate", () => {
 		expect(await call("edit", { input: "x" })).toBeUndefined();
 	});
 
-	test("lets an edit of only local:// files through while the list is empty", async () => {
-		const { call } = gate();
-		expect(await call("edit", sloppyEdit("local://rv14i-NB2Exports.md"))).toBeUndefined();
-		expect(await call("edit", sloppyEdit("local://rv14i-post.md", "LOCAL://notes/b.md", "local:/c.md"))).toBeUndefined();
-	});
+	test.each(["edit", "write", "read", "todo"])(
+		"lets %s through while the project config is invalid, so it can be repaired",
+		async (tool) => {
+			const { call } = gate(projectDir("{ not json"));
+			expect(await call(tool, {})).toBeUndefined();
+		},
+	);
 
-	test("lets an edit of only local:// files through once every item is closed", async () => {
-		const { call, session } = gate();
-		await runPersisted(session, valid);
-		await runPersisted(session, { drop_ids: ["t1"] });
-		expect(await call("edit", sloppyEdit("local://rv14i-post.md"))).toBeUndefined();
-	});
-
-	test.each([
-		["workspace file", sloppyEdit("src/a.ts")],
-		["local:// file batched with a workspace file", sloppyEdit("local://rv14i-post.md", "src/a.ts")],
-		["workspace file batched before a local:// file", sloppyEdit("README.md", "local://rv14i-post.md")],
-		["workspace path spelled like a local:// file", sloppyEdit("notes/local:x.md")],
-	])("still blocks an edit of a %s on an empty list and after a closed round", async (_name, input) => {
-		const { call, session } = gate();
-		expect((await call("edit", input))?.reason).toStartWith(INIT_BLOCK);
-		await runPersisted(session, valid);
-		await runPersisted(session, { drop_ids: ["t1"] });
-		expect((await call("edit", input))?.reason).toStartWith(CLOSED_BLOCK);
-	});
-
-	test("blocks an edit of only local:// files while the project config is invalid", async () => {
-		const cwd = projectDir("{ not json");
-		const { call } = gate(cwd);
-		const result = await call("edit", sloppyEdit("local://rv14i-post.md"));
-		expect(result?.block).toBe(true);
-		expect(result?.reason).toContain(`Project config ${join(cwd, ".omp", "todo-ng.json")} is invalid: is not valid JSON`);
-	});
-
-	test("blocks edit with the file and the reason while the project config is invalid, even with open items", async () => {
+	test("blocks other tools with the file and the reason while the project config is invalid, even with open items", async () => {
 		const cwd = projectDir("{ not json");
 		const { call, session } = gate(cwd);
 		await runPersisted(session, valid);
-		const result = await call("edit", { input: "x" });
+		const result = await call("bash", { command: "x" });
 		expect(result?.block).toBe(true);
 		expect(result?.reason).toContain(`Project config ${join(cwd, ".omp", "todo-ng.json")} is invalid: is not valid JSON`);
 	});
@@ -235,9 +215,9 @@ describe("planning scope", () => {
 		},
 	);
 
-	test("a flow:worker edits even while the project config is invalid", async () => {
+	test("a flow:worker is not gated even while the project config is invalid", async () => {
 		const { call } = gate(projectDir("{ not json"), role("flow:worker"), ["read", "edit"]);
-		expect(await call("edit", { input: "x" })).toBeUndefined();
+		expect(await call("bash", { command: "x" })).toBeUndefined();
 	});
 
 	test("a session without edit gets no planning reminder", async () => {

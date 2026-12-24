@@ -6,9 +6,9 @@ import { liveState } from "./commit.ts";
 import { errorText } from "./errors.ts";
 import { currentTimeLine, formatCompactView, formatFullView, type OvertimeView, overtimeViewOf } from "./format.ts";
 import { worktreeScope } from "./git.ts";
-import { wasOvertimeWarnedInTurn } from "./overtime.ts";
+import { overtimeBlockReason, wasOvertimeWarnedInTurn } from "./overtime.ts";
 import { type ProjectConfigState, projectConfigProblem, readProjectConfig } from "./project-config.ts";
-import { tracksTodo } from "./scope.ts";
+import { tracksOvertime, tracksTodo } from "./scope.ts";
 import { parentCwdOf, sessionOf } from "./session.ts";
 import { readSettings } from "./settings.ts";
 import {
@@ -25,10 +25,10 @@ import { previewTodo } from "./tool.ts";
 export const PLANNING_SOURCE = "omp-todo-ng/planning";
 
 const INIT_REMINDER =
-	"Todo is empty. Work phase (this request changes files, config, git or external state): before the first change, call todo with goal ({ title, summary, acceptance }) and add ([{ phase, title, detail, minutes }]) for every step. Estimate each item in positive integer minutes (<= leafMaxMinutes, default 60). edit is blocked until todo succeeds and the list has items. Non-work phase (discussion, investigation, explanation, answering questions): no todo.";
+	"Todo is empty. Every tool except read, grep, glob, find and todo is blocked until todo succeeds and the list has open items. Before using any other tool, call todo with goal ({ title, summary, acceptance }) and add ([{ phase, title, detail, minutes }]) for every step. Estimate each item in positive integer minutes (<= leafMaxMinutes, default 60). Discussion, explanation, questions and investigation that need only read, grep, glob and find: no todo.";
 
 const CLOSED_REMINDER =
-	"Every item of this todo round is completed or abandoned, so the round is over. Work phase (this request changes files, config, git or external state): before the next change, start a new todo with goal ({ title, summary, acceptance }) and add ([{ phase, title, detail, minutes }]) for every step; it replaces the finished round, whose goal and items are not carried over. edit is blocked until the new round has open items. A small follow-up fix needs only one todo call with a goal and a single item, placed before the edit in the same message. Non-work phase (discussion, investigation, explanation, answering questions): no todo.";
+	"Every item of this todo round is completed or abandoned, so the round is over. Every tool except read, grep, glob, find and todo is blocked until a new round has open items. Before using any other tool, start a new todo with goal ({ title, summary, acceptance }) and add ([{ phase, title, detail, minutes }]) for every step; it replaces the finished round, whose goal and items are not carried over. A small follow-up needs only one todo call with a goal and a single item, placed before the other calls in the same message. Discussion, explanation, questions and investigation that need only read, grep, glob and find: no todo.";
 
 function noOpenItems(state: TodoNgState): string | undefined {
 	const round = roundOf(state);
@@ -46,12 +46,9 @@ function noOpenItems(state: TodoNgState): string | undefined {
 	}
 }
 
-const LOCAL_URL = /^local:\/\//i;
+const UNGATED_TOOLS: Readonly<Record<string, true>> = { read: true, grep: true, glob: true, find: true };
 
-function writesOnlyLocalUrls(session: AgentSession, input: unknown): boolean {
-	const targets = session.getToolByName("edit")?.approvalCacheTargets?.(input);
-	return targets !== undefined && targets.length > 0 && targets.every((target) => LOCAL_URL.test(target));
-}
+const CONFIG_REPAIR_TOOLS: Readonly<Record<string, true>> = { edit: true, write: true };
 
 const COMPACT_PREAMBLE =
 	"Discussion, investigation, explanation and questions add no items. Check that this todo matches your current plan and latest user instructions. Batch updates (goal, add, explain, estimate, start_id, done_id, drop_ids) in one todo call wherever they disagree; do not omit or narrow work. Budgets are forecasts, not permission to reduce scope or quality.";
@@ -184,7 +181,7 @@ export function registerPlanning(pi: ExtensionAPI): void {
 	const deltas = createDeltaStream(PLANNING_SOURCE);
 	let batch: string | undefined;
 	let batchOverdue: readonly string[] | undefined;
-	const pending = new WeakMap<SessionManager, TodoNgState>();
+	const pending = new WeakMap<SessionManager, { readonly state: TodoNgState; readonly adds: boolean }>();
 	const settled = (ctx: ExtensionContext): void => {
 		const session = sessionOf(ctx.agent.id);
 		if (session !== undefined) pending.delete(session.sessionManager);
@@ -212,6 +209,7 @@ export function registerPlanning(pi: ExtensionAPI): void {
 		}
 	});
 	pi.on("tool_call", async (event, ctx) => {
+		if (UNGATED_TOOLS[event.toolName] === true) return undefined;
 		try {
 			switch (event.toolName) {
 				case "todo": {
@@ -219,42 +217,44 @@ export function registerPlanning(pi: ExtensionAPI): void {
 					const manager = session.sessionManager;
 					const settings = await readSettings(pi, ctx);
 					const project = readProjectConfig(pi.logger, ctx.cwd);
-					const preview = previewTodo(branchFacts(manager), pending.get(manager) ?? liveState(session), event.input, {
+					const earlier = pending.get(manager);
+					const preview = previewTodo(branchFacts(manager), earlier?.state ?? liveState(session), event.input, {
 						leafMaxMinutes: settings.leafMaxMinutes,
 						project,
 						scope: worktreeScope(manager.getCwd(), parentCwdOf(ctx)()),
 					});
-					if (preview.kind === "state") pending.set(manager, preview.state);
+					if (preview.kind === "state") pending.set(manager, { state: preview.state, adds: preview.adds || earlier?.adds === true });
 					return undefined;
 				}
-				case "edit": {
+				default: {
 					const session = ownSession(ctx);
 					const project = readProjectConfig(pi.logger, ctx.cwd);
-					if (!tracksTodo(session, ctx.agent, project)) return undefined;
-					switch (project.kind) {
-						case "invalid":
-							return { block: true, reason: `${projectConfigProblem(project)}. Fix the file before retrying edit.` };
-						case "ok":
-							if (!project.config.effects.editGate) return undefined;
-							break;
-						default: {
-							const unreachable: never = project;
-							throw new Error(`Unexpected project config state: ${String(unreachable)}`);
-						}
+					const guarded = tracksTodo(session, ctx.agent, project);
+					if (project.kind === "invalid") {
+						if (!guarded || CONFIG_REPAIR_TOOLS[event.toolName] === true) return undefined;
+						return {
+							block: true,
+							reason: `${projectConfigProblem(project)}. Fix the file with edit or write before retrying ${event.toolName}.`,
+						};
 					}
-					const reason = noOpenItems(pending.get(session.sessionManager) ?? liveState(session));
-					if (reason === undefined || writesOnlyLocalUrls(session, event.input)) return undefined;
-					return { block: true, reason };
+					const { effects } = project.config;
+					const manager = session.sessionManager;
+					const earlier = pending.get(manager);
+					const state = earlier?.state ?? liveState(session);
+					const overtime =
+						effects.overtime && earlier?.adds !== true && tracksOvertime(session, ctx.agent, project)
+							? overtimeBlockReason(branchFacts(manager), event.toolName, roundOf(state), Date.now())
+							: undefined;
+					const reason = overtime ?? (guarded && effects.editGate ? noOpenItems(state) : undefined);
+					return reason === undefined ? undefined : { block: true, reason };
 				}
-				default:
-					return undefined;
 			}
 		} catch (error) {
 			pi.logger.warn("todo-ng planning gate failed", { tool: event.toolName, error: errorText(error) });
-			if (event.toolName !== "edit") return undefined;
+			if (event.toolName === "todo") return undefined;
 			return {
 				block: true,
-				reason: "Cannot read the todo list. Resolve the todo state before retrying edit.",
+				reason: `Cannot read the todo list. Resolve the todo state before retrying ${event.toolName}.`,
 			} satisfies ToolCallEventResult;
 		}
 	});

@@ -41,7 +41,17 @@ import {
 	type TodoStatus,
 	transition,
 } from "../src/state.ts";
-import { appendStateResult, collectInto, type HostHandlers, hostLogger, inertTimer, mainAgent, renderersInto, subAgent } from "./host.ts";
+import {
+	appendStateResult,
+	collectInto,
+	type HostHandlers,
+	hostLogger,
+	inertTimer,
+	mainAgent,
+	renderersInto,
+	runPersisted,
+	subAgent,
+} from "./host.ts";
 import { paintRows } from "./paint.ts";
 
 const epoch = Date.parse("2026-10-15T12:00:00.000Z");
@@ -721,49 +731,101 @@ describe("overtime deadline scheduling", () => {
 		);
 	});
 
-	test("blocks wait after overtime until a real non-todo/non-wait tool succeeds, a human replies, or the round closes", async () => {
+	const more = (name: string) => ({ add: [{ phase: "Delivery", title: name, detail: "Remaining work", minutes: 5 }] });
+
+	test.each([
+		["main", mainAgent],
+		["sub", subAgent],
+	] as const)(
+		"after an overtime warning a %s session gets only read-only tools and todo until a todo call adds an item",
+		async (_kind, identity) => {
+			await withScheduler(
+				async (fixture) => {
+					const blocked = async (tool = "bash") => (await fixture.callTool(tool))?.reason;
+					const demand = `the overtime warning on "${title}" requires adding todo items`;
+					await fixture.append(estimatedState(1, "gate-b1"));
+					expect(await blocked()).toBeUndefined();
+					await fixture.clock.advanceTo(epoch + 60_000);
+
+					for (const tool of ["bash", "edit", "write", "eval", "wait", "ask", "yield"]) expect(await blocked(tool)).toContain(demand);
+					for (const tool of ["read", "grep", "glob", "find", "todo"]) expect(await blocked(tool)).toBeUndefined();
+
+					fixture.appendToolResult("read");
+					fixture.manager.appendMessage({ role: "user", content: "continue", timestamp: fixture.clock.now });
+					expect(await blocked()).toContain(demand);
+
+					for (const input of [{ explain: [{ id: "t1", note: "Audited" }] }, { view: "all" }, {}, { add: [{ title: "No minutes" }] }]) {
+						await runPersisted(fixture.bound, input);
+						expect(await blocked()).toContain(demand);
+					}
+
+					await runPersisted(fixture.bound, more("Remove the bottleneck"));
+					expect(await blocked()).toBeUndefined();
+					expect(foldBranch(fixture.manager.getBranch()).pendingOvertimeAudit).toBeNull();
+
+					await runPersisted(fixture.bound, { done_id: "t1", start_id: "t2" });
+					await fixture.toolEnd("todo");
+					await fixture.clock.advanceTo(epoch + 6 * 60_000);
+					expect(await blocked()).toContain('"Remove the bottleneck" (overrun #');
+					await runPersisted(fixture.bound, { drop_ids: ["t2"] });
+					expect(await blocked()).toContain("pass goal together with add");
+					await runPersisted(fixture.bound, { goal: { title: "g", summary: "m", acceptance: "d" }, ...more("New round") });
+					expect(await blocked()).toBeUndefined();
+				},
+				undefined,
+				identity,
+				undefined,
+				true,
+			);
+		},
+	);
+
+	test("open items, start, estimate, done and drop do not lift the overtime block", async () => {
 		await withScheduler(
 			async (fixture) => {
-				await fixture.append(estimatedState(1, "wait-gate-b1"));
-				expect(await fixture.callTool("wait")).toBeUndefined();
-
-				await fixture.clock.advanceTo(epoch + 60_000);
-				const blocked = await fixture.callTool("wait");
-				expect(blocked?.block).toBe(true);
-				expect(blocked?.reason).toContain(`wait is blocked after overtime on "${title}"`);
-				expect(await fixture.callTool("read", { path: "proc://" })).toBeUndefined();
-
-				fixture.appendToolResult("todo", false);
-				expect((await fixture.callTool("wait"))?.block).toBe(true);
-
-				fixture.appendToolResult("wait", false);
-				expect((await fixture.callTool("wait"))?.block).toBe(true);
-
-				fixture.appendToolResult("read", true);
-				expect((await fixture.callTool("wait"))?.block).toBe(true);
-
-				fixture.appendToolResult("read", false);
-				expect(await fixture.callTool("wait")).toBeUndefined();
-
-				await fixture.append(estimatedState(1, "wait-gate-b2", fixture.clock.now));
-				await fixture.clock.advanceTo(epoch + 120_000);
-				const secondBlocked = await fixture.callTool("wait");
-				expect(secondBlocked?.block).toBe(true);
-				expect(secondBlocked?.reason).toContain("(overrun #2)");
-
-				fixture.manager.appendMessage({ role: "user", content: "continue", timestamp: fixture.clock.now });
-				expect(await fixture.callTool("wait")).toBeUndefined();
-
-				await fixture.append(estimatedState(1, "wait-gate-b3", fixture.clock.now));
-				await fixture.clock.advanceTo(epoch + 180_000);
-				expect((await fixture.callTool("wait"))?.block).toBe(true);
-				await fixture.moveTo("completed");
-				expect(await fixture.callTool("wait")).toBeUndefined();
+				await fixture.append(estimatedState(10, "ops-b1"));
+				await runPersisted(fixture.bound, {
+					add: ["Second", "Third", "Fourth"].map((name) => ({ phase: "Delivery", title: name, detail: "d", minutes: 30 })),
+				});
+				await fixture.clock.advanceTo(epoch + 10 * 60_000);
+				for (const input of [{ start_id: "t2" }, { estimate: [{ id: "t3", minutes: 20 }] }, { done_id: "t2" }, { drop_ids: ["t3"] }]) {
+					expect((await runPersisted(fixture.bound, input)).isError).toBeUndefined();
+					expect((await fixture.callTool("bash"))?.reason).toContain("requires adding todo items");
+				}
 			},
 			undefined,
 			mainAgent,
+			undefined,
+			true,
 		);
+	});
 
+	test("a valid todo add earlier in the same message lifts the overtime block, other todo calls do not", async () => {
+		await withScheduler(
+			async (fixture) => {
+				await fixture.append(estimatedState(1, "same-message"));
+				await fixture.clock.advanceTo(epoch + 60_000);
+				await fixture.callTool("todo", { explain: [{ id: "t1", note: "Audited" }] });
+				expect((await fixture.callTool("bash"))?.block).toBe(true);
+				await fixture.callTool("todo", { add: [{ phase: "Delivery", title: "Too long", detail: "d", minutes: 9999 }] });
+				expect((await fixture.callTool("bash"))?.block).toBe(true);
+				await fixture.callTool("todo", more("Next"));
+				await fixture.callTool("todo", { view: "all" });
+				expect(await fixture.callTool("bash")).toBeUndefined();
+				await fixture.emit({ type: "turn_start", turnIndex: 1, timestamp: fixture.clock.now });
+				expect((await fixture.callTool("bash"))?.block).toBe(true);
+			},
+			undefined,
+			mainAgent,
+			undefined,
+			true,
+		);
+	});
+
+	test.each([
+		["overtime", undefined],
+		["editGate", "requires adding todo items"],
+	])("the overtime block follows effects.overtime, not effects.editGate: %s off", async (effect, expected) => {
 		await withScheduler(
 			async (fixture) => {
 				await fixture.append(estimatedState(1, "off-b1"));
@@ -773,14 +835,18 @@ describe("overtime deadline scheduling", () => {
 					estimatedMinutes: 1,
 					elapsedMs: 60_000,
 				});
-				expect(await fixture.callTool("wait")).toBeUndefined();
+				const reason = (await fixture.callTool("bash"))?.reason;
+				if (expected === undefined) expect(reason).toBeUndefined();
+				else expect(reason).toContain(expected);
 			},
-			projectDir(JSON.stringify({ effects: { overtime: false } })),
+			projectDir(JSON.stringify({ effects: { [effect]: false } })),
 			mainAgent,
+			undefined,
+			true,
 		);
 	});
 
-	test("stateless subagents and sessions without todo schedule no overtime and never block wait, while todo-only main sessions still track overtime", async () => {
+	test("stateless subagents and sessions without todo schedule no overtime and are never blocked by one, while todo-only main sessions still track overtime", async () => {
 		const role = (name: string) => (id: string) => subAgent(id, name);
 		for (const name of ["flow:worker", "task:readonly", "ssot:reviewer"]) {
 			await withScheduler(
@@ -800,6 +866,7 @@ describe("overtime deadline scheduling", () => {
 				undefined,
 				role(name),
 				["read", "edit"],
+				true,
 			);
 		}
 

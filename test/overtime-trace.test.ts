@@ -21,7 +21,11 @@ const FAST_OVERTIME = path.join(import.meta.dir, "fixtures", "fast-overtime.ts")
 const MAIN = "script";
 const AUX = "aux";
 const RUN_TIMEOUT_MS = 60_000;
-const GOAL = { title: "Overtime trace", summary: "Overrun triggers audit and blocks wait", acceptance: "Both items closed cleanly" };
+const GOAL = {
+	title: "Overtime trace",
+	summary: "Overrun blocks tools until todo items are added",
+	acceptance: "Both items closed cleanly",
+};
 
 const MAIN_SCRIPT: readonly ScriptedTurn[] = [
 	{
@@ -35,6 +39,9 @@ const MAIN_SCRIPT: readonly ScriptedTurn[] = [
 			},
 		],
 	},
+	{ calls: [{ name: "wait", arguments: {} }] },
+	{ calls: [{ name: "read", arguments: { path: "probe.txt" } }] },
+	{ calls: [{ name: "bash", arguments: { command: "echo ran-too-early" } }] },
 	{
 		calls: [
 			{
@@ -43,18 +50,22 @@ const MAIN_SCRIPT: readonly ScriptedTurn[] = [
 					add: [{ phase: "Work", title: "Split remainder", detail: "Continue remaining work", minutes: 1 }],
 				},
 			},
-			{ name: "wait", arguments: {} },
+			{ name: "bash", arguments: { command: "echo ran-after-add" } },
 		],
 	},
-	{ calls: [{ name: "wait", arguments: {} }] },
-	{ calls: [{ name: "read", arguments: { path: "probe.txt" } }] },
-	{ calls: [{ name: "wait", arguments: {} }] },
 	{
 		calls: [{ name: "todo", arguments: { done_id: "t1", start_id: "t2" } }],
 	},
 	{ calls: [{ name: "wait", arguments: {} }] },
-	{ calls: [{ name: "read", arguments: { path: "probe.txt" } }] },
-	{ calls: [{ name: "todo", arguments: { done_id: "t2" } }] },
+	{
+		calls: [
+			{
+				name: "todo",
+				arguments: { add: [{ phase: "Work", title: "Last remainder", detail: "Drop when unneeded", minutes: 1 }] },
+			},
+		],
+	},
+	{ calls: [{ name: "todo", arguments: { done_id: "t2", drop_ids: ["t3"] } }] },
 	{ text: "All done after real investigation." },
 ];
 
@@ -99,7 +110,7 @@ beforeAll(async () => {
 	}
 }, RUN_TIMEOUT_MS * 2);
 
-describe("real omp overtime protocol, wait gate and repeat escalation", () => {
+describe("real omp overtime protocol, tool gate and repeat escalation", () => {
 	test("settles cleanly across all scripted turns with byte-identical prompt-cache prefixes", () => {
 		const { run, main } = traced();
 		expect({ outcome: run.outcome, exit: run.exit, strayLines: run.strayLines, stderr: run.stderr }).toEqual({
@@ -113,29 +124,29 @@ describe("real omp overtime protocol, wait gate and repeat escalation", () => {
 		expect(prefixViolations(main)).toEqual([]);
 	});
 
-	test("delivers presumed-guilty OVERTIME FAILURE without same-boundary planning noise, blocks wait until read succeeds, then escalates REPEAT #2", () => {
+	test("delivers presumed-guilty OVERTIME FAILURE without same-boundary planning noise, blocks tools until todo adds an item, then escalates REPEAT #2", () => {
 		const { main } = traced();
 		const turn2 = wireTexts(main[1]);
 		const firstOvertime = turn2.filter((msg) => msg.text.includes("OVERTIME FAILURE:"));
 		expect(firstOvertime).toHaveLength(1);
 		expect(firstOvertime[0]?.text).toContain('todo item "Finish slow check" missed its');
 		expect(firstOvertime[0]?.text).toContain("Presume the plan or execution approach is at fault.");
-		expect(firstOvertime[0]?.text).toContain("calling todo alone does not unlock wait");
+		expect(firstOvertime[0]?.text).toContain("is blocked until a todo call adds at least one new item with add");
 		const planningOnTurn2 = turn2.slice(wireTexts(main[0]).length).filter((msg) => msg.text.includes('source="omp-todo-ng/planning"'));
 		expect(planningOnTurn2).toEqual([]);
 
-		const turn3New = wireTexts(main[2]).slice(turn2.length);
-		expect(turn3New.some((msg) => msg.role === "tool" && msg.text.includes('wait is blocked after overtime on "Finish slow check"'))).toBe(
-			true,
-		);
-
-		const turn4New = wireTexts(main[3]).slice(wireTexts(main[2]).length);
-		expect(turn4New.some((msg) => msg.role === "tool" && msg.text.includes('wait is blocked after overtime on "Finish slow check"'))).toBe(
-			true,
-		);
-
-		const turn6New = wireTexts(main[5]).slice(wireTexts(main[4]).length);
-		expect(turn6New.some((msg) => msg.role === "tool" && msg.text.includes("wait is blocked after overtime"))).toBe(false);
+		const toolTexts = (turn: number) =>
+			wireTexts(main[turn])
+				.slice(wireTexts(main[turn - 1]).length)
+				.filter((msg) => msg.role === "tool")
+				.map((msg) => msg.text)
+				.join("\n");
+		const demand = 'is blocked: the overtime warning on "Finish slow check" requires adding todo items';
+		expect(toolTexts(2)).toContain(`wait ${demand}`);
+		expect(toolTexts(3)).toContain("bottleneck=slow-worker");
+		expect(toolTexts(4)).toContain(`bash ${demand}`);
+		expect(toolTexts(5)).toContain("ran-after-add");
+		expect(toolTexts(5)).not.toContain("is blocked:");
 
 		const turn7New = wireTexts(main[6]).slice(wireTexts(main[5]).length);
 		const secondOvertime = turn7New.filter((msg) => msg.text.includes("REPEAT OVERTIME FAILURE (#2;"));
@@ -144,9 +155,6 @@ describe("real omp overtime protocol, wait gate and repeat escalation", () => {
 		expect(secondOvertime[0]?.text).toContain('todo item "Split remainder" missed its');
 		expect(secondOvertime[0]?.text).toContain("ESCALATION: This is overrun #2.");
 
-		const turn8New = wireTexts(main[7]).slice(wireTexts(main[6]).length);
-		expect(
-			turn8New.some((msg) => msg.role === "tool" && msg.text.includes('wait is blocked after overtime on "Split remainder" (overrun #2)')),
-		).toBe(true);
+		expect(toolTexts(7)).toContain('wait is blocked: the overtime warning on "Split remainder" (overrun #2) requires adding todo items');
 	});
 });

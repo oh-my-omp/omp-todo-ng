@@ -1,11 +1,11 @@
-import type { AgentSession, ExtensionAPI, ExtensionContext, SessionManager, ToolCallEventResult } from "@oh-my-pi/pi-coding-agent";
+import type { AgentSession, ExtensionAPI, ExtensionContext, SessionManager } from "@oh-my-pi/pi-coding-agent";
 import type { JSXNode } from "@oh-my-pi/pi-tui";
 import { escapeXmlText } from "@oh-my-pi/pi-utils";
 import { deferDuringCompaction, isCompacting } from "../omomp-shared/compact-handoff.ts";
 import { createDeltaStream } from "../omomp-shared/context-delta.ts";
 import { tr } from "../omomp-shared/i18n.ts";
 import { reportTodoOvertime, type TodoOvertimeOutcome } from "../omomp-shared/todo-overtime.ts";
-import { branchFacts, spansOf } from "./branch.ts";
+import { type BranchFacts, branchFacts, spansOf } from "./branch.ts";
 import { liveState } from "./commit.ts";
 import { errorText } from "./errors.ts";
 import { currentTimeLine, formatClock } from "./format.ts";
@@ -13,16 +13,7 @@ import { readProjectConfig } from "./project-config.ts";
 import { type RenderedMessage, reminderChecklist } from "./reminder-checklist.ts";
 import { tracksOvertime } from "./scope.ts";
 import { sessionOf } from "./session.ts";
-import {
-	dueAt,
-	elapsedOf,
-	OVERTIME_TYPE,
-	type OvertimeRecord,
-	type OvertimeStreak,
-	overtimeDetailsSchema,
-	overtimeStreak,
-	roundOf,
-} from "./state.ts";
+import { dueAt, elapsedOf, OVERTIME_TYPE, type OvertimeStreak, overtimeDetailsSchema, overtimeStreak, type TodoRound } from "./state.ts";
 
 type DeadlineBinding = {
 	readonly ctx: ExtensionContext;
@@ -109,22 +100,26 @@ function overtimeBody(
 	return `${currentTimeLine(now)}
 ${header}${still}${escalation}
 Presume the plan or execution approach is at fault. "Estimate was too tight", "scope grew", or "still waiting on swarm/jobs/tests" are NOT valid excuses to continue unchanged.
-Mandatory protocol before continuing (wait is blocked until a real inspection or corrective tool succeeds; calling todo alone does not unlock wait):
-1. Audit the bottleneck from live evidence: measure what actually consumed time, inspect active jobs/subagents for stalls, drift, or wasted work, and check what partial outputs are already ready to act on now.
-2. Change the approach to cut waste or unblock progress (e.g., cap/redirect straggler workers, consume finished outputs in parallel instead of waiting, isolate and fix slow/flaky root causes instead of retrying, or narrow out-of-scope work). ${ownership}
-3. ${report} (a) the verified bottleneck, (b) the concrete change you are making now, and (c) what remains.
-4. Only AFTER steps 1-3, update todo: this item's estimate is closed (estimate is rejected). Add genuinely remaining work as new items with add (phase ${safePhase}), each within the per-item limit, with estimates grounded in measured timings — never split just to reset the clock.
+Mandatory protocol before continuing (every tool except read, grep, glob, find and todo is blocked until a todo call adds at least one new item with add; inspecting, or a todo call with only start_id, done_id, explain, estimate, drop_ids or view, does not lift the block):
+1. Audit the bottleneck from live evidence with read, grep, glob and find (proc://, history://, logs): measure what actually consumed time, inspect active jobs/subagents for stalls, drift, or wasted work, and check what partial outputs are already ready to act on now.
+2. Update todo: this item's estimate is closed (estimate is rejected). Add the approach change and the genuinely remaining work as new items with add (phase ${safePhase}), each within the per-item limit, with estimates grounded in measured timings — never split just to reset the clock.
+3. Change the approach to cut waste or unblock progress (e.g., cap/redirect straggler workers, consume finished outputs in parallel instead of waiting, isolate and fix slow/flaky root causes instead of retrying, or narrow out-of-scope work). ${ownership}
+4. ${report} (a) the verified bottleneck, (b) the concrete change you are making now, and (c) what remains.
 Do not lower expected outcome, acceptance criteria, or quality, and do not reset the list or drop/recreate this item to hide the overrun.`;
 }
 
-function waitBlockReason(audit: OvertimeRecord, streak: OvertimeStreak, agentKind: "main" | "sub"): string {
+export function overtimeBlockReason(
+	facts: Pick<BranchFacts, "pendingOvertimeAudit" | "overtimeHistory" | "overtimesSinceUserMessage">,
+	toolName: string,
+	round: TodoRound,
+	now: number,
+): string | undefined {
+	const audit = facts.pendingOvertimeAudit;
+	if (audit === null) return undefined;
+	const streak = overtimeStreak(facts.overtimeHistory, facts.overtimesSinceUserMessage, now);
 	const repeat = streak.count >= 2 ? ` (overrun #${streak.count})` : "";
-	const inspect =
-		agentKind === "sub"
-			? "inspect the active blocker (proc://, logs, or diagnostic command) or report the overrun to your parent"
-			: "inspect the live bottleneck (e.g., read proc://, the slowest child's history://, or live logs), intervene (e.g., swarm_message), or report visibly via out://";
-	const report = agentKind === "sub" ? `to your parent through ${TELL_PARENT}` : "visibly to the user";
-	return `wait is blocked after overtime on "${audit.title}"${repeat}: calling todo alone does not clear an overrun. Before waiting again, complete at least one real inspection or corrective action (${inspect}), and state the verified bottleneck and your approach change ${report}.`;
+	const goal = round === "open" ? "" : " No item is open, so pass goal together with add.";
+	return `${toolName} is blocked: the overtime warning on "${audit.title}"${repeat} requires adding todo items. Every tool except read, grep, glob, find and todo stays blocked until a todo call adds at least one new item with add; start_id, done_id, explain, estimate, drop_ids and view do not lift the block.${goal} Inspect the live bottleneck with read (proc://, history://, logs), then add the approach change and the genuinely remaining work as new items.`;
 }
 
 function minutesText(minutes: number): string {
@@ -355,27 +350,6 @@ export function registerOvertime(pi: ExtensionAPI): void {
 		}
 		active.run = "working";
 		changed();
-	});
-	pi.on("tool_call", (event, ctx) => {
-		if (event.toolName !== "wait") return undefined;
-		try {
-			const session = sessionOf(ctx.agent.id);
-			if (session === undefined) return undefined;
-			const project = readProjectConfig(pi.logger, ctx.cwd);
-			if (project.kind === "invalid" || !project.config.effects.overtime) return undefined;
-			if (!tracksOvertime(session, ctx.agent, project)) return undefined;
-			if (roundOf(liveState(session)) !== "open") return undefined;
-			const facts = branchFacts(session.sessionManager);
-			if (facts.pendingOvertimeAudit === null) return undefined;
-			const streak = overtimeStreak(facts.overtimeHistory, facts.overtimesSinceUserMessage, Date.now());
-			return {
-				block: true,
-				reason: waitBlockReason(facts.pendingOvertimeAudit, streak, ctx.agent.kind),
-			} satisfies ToolCallEventResult;
-		} catch (error) {
-			pi.logger.warn("todo-ng overtime wait gate failed", { error: errorText(error) });
-			return undefined;
-		}
 	});
 	pi.on("tool_result", (event) => {
 		if (event.toolName === "ask" || event.toolName === "todo") {

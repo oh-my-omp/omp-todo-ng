@@ -29,7 +29,7 @@ function overtimeLock(warned: ReadonlySet<string>): SyncGuard {
 				if (hit === undefined || estimate?.kind !== "estimated" || estimate.minutes === entry.minutes || !warned.has(estimate.budgetId))
 					return [];
 				return [
-					`Task "${hit.item.title}" (${entry.id}) already received an overtime warning, so its ${estimate.minutes}-minute estimate is closed and estimate cannot change it. Audit the live bottleneck, change the approach, report visibly, then add genuinely remaining work as new items with add (phase ${JSON.stringify(hit.phase)}), each at most ${leafMaxMinutes} min`,
+					`Task "${hit.item.title}" (${entry.id}) already received an overtime warning, so its ${estimate.minutes}-minute estimate is closed and estimate cannot change it. Audit the live bottleneck, add the approach change and the genuinely remaining work as new items with add (phase ${JSON.stringify(hit.phase)}), each at most ${leafMaxMinutes} min, then change the approach and report visibly`,
 				];
 			});
 			return locked.length === 0 ? allow() : reject(locked.join("; "));

@@ -7,6 +7,7 @@ import {
 	elapsedOf,
 	estimatedMinutesSchema,
 	FRESH,
+	OVERTIME_ANSWERED_TYPE,
 	OVERTIME_TYPE,
 	overtimeStreak,
 	type Progress,
@@ -459,12 +460,25 @@ describe("overtime warning facts", () => {
 		expect(afterTodoAndWaitAndError.pendingOvertimeAudit?.budgetId).toBe("b1");
 		expect(afterTodoAndWaitAndError.overtimesSinceUserMessage).toBe(1);
 
+		const answered = (id: string, warnedAt: number): SessionEntry => ({
+			type: "custom",
+			id,
+			parentId: null,
+			timestamp: new Date(warnedAt + 1_000).toISOString(),
+			customType: OVERTIME_ANSWERED_TYPE,
+			data: { budgetId: "b1", warnedAt },
+		});
+		const warnedAt = afterW1.pendingOvertimeAudit?.warnedAt ?? 0;
+		expect(foldBranch([w1, answered("a1", warnedAt)]).pendingOvertimeAudit).toBeNull();
+		expect(foldBranch([w1, answered("a2", warnedAt - 1)]).pendingOvertimeAudit?.budgetId).toBe("b1");
+		expect(foldBranch([w1, answered("a3", warnedAt), w2]).pendingOvertimeAudit?.title).toBe("Step 2");
+
 		const afterRead = foldBranch([w1, toolResult("r4", "read", false, epoch + 65_000)]);
-		expect(afterRead.pendingOvertimeAudit).toBeNull();
+		expect(afterRead.pendingOvertimeAudit?.budgetId).toBe("b1");
 		expect(afterRead.overtimesSinceUserMessage).toBe(1);
 
 		const afterW2AndUser = foldBranch([w1, w2, userMessage("u-real", epoch + 31 * 60_000)]);
-		expect(afterW2AndUser.pendingOvertimeAudit).toBeNull();
+		expect(afterW2AndUser.pendingOvertimeAudit?.title).toBe("Step 2");
 		expect(afterW2AndUser.overtimesSinceUserMessage).toBe(0);
 		expect(afterW2AndUser.overtimeHistory).toHaveLength(2);
 
@@ -499,7 +513,7 @@ describe("overtime warning facts", () => {
 				tokensBefore: 1000,
 			},
 		]);
-		expect(afterCompaction.pendingOvertimeAudit).toBeNull();
+		expect(afterCompaction.pendingOvertimeAudit?.budgetId).toBe("b1");
 		expect(afterCompaction.overtimeWarned.has("b1")).toBe(true);
 		expect(afterCompaction.overtimeHistory).toHaveLength(1);
 

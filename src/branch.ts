@@ -9,8 +9,10 @@ import {
 	EMPTY,
 	joinHost,
 	NO_NOTES,
+	OVERTIME_ANSWERED_TYPE,
 	OVERTIME_TYPE,
 	type OvertimeRecord,
+	overtimeAnsweredSchema,
 	overtimeDetailsSchema,
 	PLANNING_DELIVERY_TYPE,
 	planningDeliverySchema,
@@ -198,22 +200,18 @@ function foldModels(acc: Accumulator, entry: SessionEntry, record: BranchRecord 
 }
 
 function foldMessages(acc: Accumulator, entry: SessionEntry): void {
-	if (entry.type === "compaction" || entry.type === "branch_summary") {
-		acc.pendingOvertimeAudit = null;
+	if (entry.type === "custom" && entry.customType === OVERTIME_ANSWERED_TYPE) {
+		const parsed = overtimeAnsweredSchema.safeParse(entry.data);
+		const audit = acc.pendingOvertimeAudit;
+		if (parsed.success && audit?.budgetId === parsed.data.budgetId && audit.warnedAt === parsed.data.warnedAt) {
+			acc.pendingOvertimeAudit = null;
+		}
 		return;
 	}
 	if (entry.type === "message") {
 		if (entry.message.role === "user" && entry.message.synthetic !== true) {
 			acc.remindersSinceUserMessage = 0;
 			acc.overtimesSinceUserMessage = 0;
-			acc.pendingOvertimeAudit = null;
-		} else if (
-			entry.message.role === "toolResult" &&
-			entry.message.isError !== true &&
-			entry.message.toolName !== "wait" &&
-			entry.message.toolName !== "todo"
-		) {
-			acc.pendingOvertimeAudit = null;
 		}
 		return;
 	}
