@@ -123,7 +123,7 @@ function viewText(
 	overtime: OvertimeView,
 ): { text: string; found: boolean } {
 	if (view === undefined || view.toLowerCase() === "all") return { text: formatFullView(state, now, waits, { overtime }), found: true };
-	if (view.toLowerCase() === "current") return { text: formatOpenView(state, now, waits, overtime), found: true };
+	if (view.toLowerCase() === "current") return { text: formatOpenView(state, now, waits, { overtime }), found: true };
 	if (state.kind === "empty") return { text: `${currentTimeLine(now)}\nTodo list is empty.`, found: false };
 	const targetSlug = phaseSlug(view);
 	const phase = state.phases.find(

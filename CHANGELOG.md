@@ -5,6 +5,11 @@
 ### Changed
 
 - Updated the shared copy of `compact-handoff.ts` to oh-my-omp/shared@b4a16b0.
+- After a compaction or a branch change the model gets the goal, the progress and the open items with their explanations; completed and abandoned items are only counted per phase, and `todo({})` still lists them all
+
+### Fixed
+
+- The todo list restored after a compaction reaches the model with its first request afterwards, also when the compaction comes in the middle of a turn, instead of with a later tool result
 
 ## [0.6.1] - 2026-12-26
 
