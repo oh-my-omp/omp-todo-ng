@@ -268,8 +268,14 @@ export function formatCompactView(
 	return lines.join("\n");
 }
 
-export function formatOpenView(state: TodoNgState, now: number, waits: readonly AskWait[] = [], overtime?: OvertimeView): string {
+export function formatOpenView(
+	state: TodoNgState,
+	now: number,
+	waits: readonly AskWait[] = [],
+	options: { readonly preamble?: string; readonly overtime?: OvertimeView } = {},
+): string {
 	const lines: string[] = [currentTimeLine(now)];
+	if (options.preamble !== undefined) lines.push(options.preamble);
 	if (state.kind === "empty") {
 		lines.push("Todo list is empty.");
 		return lines.join("\n");
@@ -296,7 +302,7 @@ export function formatOpenView(state: TodoNgState, now: number, waits: readonly 
 			phases.flatMap((phase) => phase.items),
 			now,
 			waits,
-			overtime,
+			options.overtime,
 		),
 	);
 	if (omittedClosed) {

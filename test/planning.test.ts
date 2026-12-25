@@ -51,7 +51,18 @@ function gate(
 	enabled: readonly string[] = ["edit", "todo"],
 ) {
 	const handlers: HostHandlers = new Map();
-	registerPlanning(stubExtensionApi({ on: collectInto(handlers), events: new EventBus(), logger: hostLogger() }));
+	const steered: { readonly customType: string; readonly content: string }[] = [];
+	registerPlanning(
+		stubExtensionApi({
+			on: collectInto(handlers),
+			events: new EventBus(),
+			logger: hostLogger(),
+			sendMessage: (message) => {
+				if (typeof message !== "string" && typeof message.content === "string")
+					steered.push({ customType: message.customType ?? "", content: message.content });
+			},
+		}),
+	);
 	const manager = SessionManager.inMemory("/tmp/todo-ng-planning-tests");
 	const session = {
 		...hostSession(manager),
@@ -92,7 +103,7 @@ function gate(
 			timestamp: Date.now(),
 		});
 	};
-	return { call, emit, prompt, afterTool, persistPromptMessage, persistAdditionalContext, session, manager };
+	return { call, emit, prompt, afterTool, persistPromptMessage, persistAdditionalContext, session, manager, steered };
 }
 
 const INIT_BLOCK = "Todo is empty.";
@@ -270,7 +281,7 @@ describe("planning injection granularity, deduplication and recovery", () => {
 		expect(await afterTool("bash")).toBeUndefined();
 	});
 
-	test("tells the model at the next prompt that a finished round needs a new todo, once, and keeps the full list after compaction", async () => {
+	test("tells the model at the next prompt that a finished round needs a new todo, once, and again after compaction", async () => {
 		setSystemTime(t0);
 		const { prompt, persistPromptMessage, session, manager } = gate();
 		await runPersisted(session, multi);
@@ -286,7 +297,9 @@ describe("planning injection granularity, deduplication and recovery", () => {
 		const keptId = manager.appendMessage({ role: "user", content: "next turn", timestamp: t0 });
 		manager.appendCompaction("Compacted history", "Compacted", keptId, 40_000);
 		const recovered = (await prompt())?.message.content ?? "";
-		expect(recovered).toContain("Detailed explanation of already finished setup task");
+		expect(recovered).toContain("Ship compact planning");
+		expect(recovered).toContain('Closed phases: "Setup" (1/1), "Build" (2/2)');
+		expect(recovered).not.toContain("Detailed explanation of already finished setup task");
 		expect(recovered).toContain("Every item of this todo round is completed or abandoned");
 		expect(recovered).not.toContain("Check that this todo matches");
 	});
@@ -315,7 +328,7 @@ describe("planning injection granularity, deduplication and recovery", () => {
 		expect(await prompt()).toBeUndefined();
 	});
 
-	test("restores the full unabridged list (including completed/abandoned explanations) once after compaction at prompt or mid-run tool_result", async () => {
+	test("restores the goal, progress and open items once after compaction, with closed items reduced to a count", async () => {
 		setSystemTime(t0);
 		const { prompt, afterTool, emit, persistPromptMessage, persistAdditionalContext, session, manager } = gate();
 		await runPersisted(session, multi);
@@ -329,8 +342,10 @@ describe("planning injection granularity, deduplication and recovery", () => {
 		const recovery = await afterTool("read");
 		const body = recovery?.additionalContext ?? "";
 		expect(body).toContain(`Current time: ${formatDateTime(t0 + 10 * 60_000)}`);
-		expect(body).toContain('"Done task"');
-		expect(body).toContain("Detailed explanation of already finished setup task");
+		expect(body).toContain("Verified end-to-end");
+		expect(body).toContain('Closed phases: "Setup" (1/1)');
+		expect(body).not.toContain('"Done task"');
+		expect(body).not.toContain("Detailed explanation of already finished setup task");
 		expect(body).toContain('"Active task"');
 		expect(body).toContain("Detailed explanation of current in-progress task");
 		expect(body).toContain('"Pending task"');
@@ -343,6 +358,28 @@ describe("planning injection granularity, deduplication and recovery", () => {
 		setSystemTime(t0 + 12 * 60_000);
 		expect(await afterTool("read")).toBeUndefined();
 		expect(await prompt()).toBeUndefined();
+	});
+
+	test("hands the snapshot to the retry after an overflow compaction, and not again on the next tool result", async () => {
+		setSystemTime(t0);
+		const { prompt, afterTool, emit, persistPromptMessage, session, manager, steered } = gate();
+		await runPersisted(session, multi);
+		persistPromptMessage(await prompt());
+		await emit("turn_start", { type: "turn_start" });
+
+		const keptId = manager.appendMessage({ role: "user", content: "keep going", timestamp: t0 });
+		await emit("auto_compaction_start", { type: "auto_compaction_start", reason: "overflow", action: "remote" });
+		manager.appendCompaction("Compacted earlier work", "Compacted", keptId, 50_000);
+		await emit("session_compact", { type: "session_compact" });
+
+		expect(steered).toHaveLength(1);
+		const [message] = steered;
+		expect(message?.content).toContain(`<system-reminder source="${PLANNING_SOURCE}">`);
+		expect(message?.content).toContain("Detailed explanation of upcoming pending task");
+		manager.appendCustomMessageEntry(message?.customType ?? "", message?.content ?? "", false, undefined, "agent");
+
+		await emit("turn_start", { type: "turn_start" });
+		expect(await afterTool("read")).toBeUndefined();
 	});
 
 	test("detects out-of-band /todo-ng edit on a pending item and surfaces its updated explanation immediately", async () => {
@@ -364,7 +401,7 @@ describe("planning injection granularity, deduplication and recovery", () => {
 		expect(delivered?.additionalContext).toContain("Human-updated acceptance criteria for pending task");
 	});
 
-	test("restores the full list at before_agent_start after compaction and branch_summary, and stays silent on unreadable remote compaction", async () => {
+	test("restores the open items at before_agent_start after compaction and branch_summary, and stays silent on unreadable remote compaction", async () => {
 		setSystemTime(t0);
 		const { prompt, persistPromptMessage, session, manager } = gate();
 		await runPersisted(session, multi);
@@ -374,8 +411,7 @@ describe("planning injection granularity, deduplication and recovery", () => {
 		const keptId = manager.appendMessage({ role: "user", content: "next turn", timestamp: t0 + 15 * 60_000 });
 		manager.appendCompaction("Compacted history", "Compacted", keptId, 40_000);
 		const recovered = await prompt();
-		expect(recovered?.message.content).toContain('"Done task"');
-		expect(recovered?.message.content).toContain("Detailed explanation of already finished setup task");
+		expect(recovered?.message.content).not.toContain('"Done task"');
 		expect(recovered?.message.content).toContain("Detailed explanation of upcoming pending task");
 		persistPromptMessage(recovered);
 		expect(await prompt()).toBeUndefined();
@@ -383,7 +419,7 @@ describe("planning injection granularity, deduplication and recovery", () => {
 		setSystemTime(t0 + 20 * 60_000);
 		manager.branchWithSummary(keptId, "Switched branch summary");
 		const branchRecovered = await prompt();
-		expect(branchRecovered?.message.content).toContain("Detailed explanation of already finished setup task");
+		expect(branchRecovered?.message.content).toContain("Detailed explanation of upcoming pending task");
 		persistPromptMessage(branchRecovered);
 		expect(await prompt()).toBeUndefined();
 	});

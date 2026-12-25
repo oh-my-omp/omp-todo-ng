@@ -1,10 +1,16 @@
 import type { AgentSession, ExtensionAPI, ExtensionContext, SessionManager, ToolCallEventResult } from "@oh-my-pi/pi-coding-agent";
-import { defineStatefulHarnessHandoff, registerCompactHandoff } from "../omomp-shared/compact-handoff.ts";
+import {
+	type CompactHostContext,
+	defineStatefulHarnessHandoff,
+	deliverAfterCompaction,
+	getSharedCompactCoordinator,
+	registerCompactHandoff,
+} from "../omomp-shared/compact-handoff.ts";
 import { createDeltaStream } from "../omomp-shared/context-delta.ts";
 import { type BranchFacts, branchFacts, foldBranch } from "./branch.ts";
 import { liveState } from "./commit.ts";
 import { errorText } from "./errors.ts";
-import { currentTimeLine, formatCompactView, formatFullView, type OvertimeView, overtimeViewOf } from "./format.ts";
+import { currentTimeLine, formatCompactView, formatOpenView, type OvertimeView, overtimeViewOf } from "./format.ts";
 import { worktreeScope } from "./git.ts";
 import { overtimeBlockReason, wasOvertimeWarnedInTurn } from "./overtime.ts";
 import { type ProjectConfigState, projectConfigProblem, readProjectConfig } from "./project-config.ts";
@@ -53,10 +59,7 @@ const CONFIG_REPAIR_TOOLS: Readonly<Record<string, true>> = { edit: true, write:
 const COMPACT_PREAMBLE =
 	"Discussion, investigation, explanation and questions add no items. Check that this todo matches your current plan and latest user instructions. Batch updates (goal, add, explain, estimate, start_id, done_id, drop_ids) in one todo call wherever they disagree; do not omit or narrow work. Budgets are forecasts, not permission to reduce scope or quality.";
 
-const FULL_SNAPSHOT_LINE =
-	"Full todo snapshot restored after context compaction or branch transition (includes all completed and abandoned items).";
-
-const FULL_PREAMBLE = `${FULL_SNAPSHOT_LINE} ${COMPACT_PREAMBLE}`;
+const SNAPSHOT_LINE = "Todo snapshot restored after context compaction or branch transition.";
 
 type Reminder = { readonly key: string; readonly overdue: readonly string[]; readonly body: string };
 
@@ -153,10 +156,14 @@ function recovery({ now, facts, state, key, overtime, overdue }: Moment): Remind
 			return {
 				key,
 				overdue,
-				body: formatFullView(state, now, facts.waits, { preamble: `${FULL_SNAPSHOT_LINE} ${CLOSED_REMINDER}`, overtime }),
+				body: formatOpenView(state, now, facts.waits, { preamble: `${SNAPSHOT_LINE} ${CLOSED_REMINDER}`, overtime }),
 			};
 		case "open":
-			return { key, overdue, body: formatFullView(state, now, facts.waits, { preamble: FULL_PREAMBLE, overtime }) };
+			return {
+				key,
+				overdue,
+				body: formatOpenView(state, now, facts.waits, { preamble: `${SNAPSHOT_LINE} ${COMPACT_PREAMBLE}`, overtime }),
+			};
 		default: {
 			const unreachable: never = round;
 			throw new Error(`Unexpected todo round: ${String(unreachable)}`);
@@ -203,7 +210,9 @@ export function registerPlanning(pi: ExtensionAPI): void {
 					: listReminder(moment);
 			if (reminder === undefined) return;
 			recordDelivery(session, reminder);
-			return deltas.atPrompt(ctx, { kind: "text", body: reminder.body });
+			const delivery = deltas.atPrompt(ctx, { kind: "text", body: reminder.body });
+			if (delivery !== undefined) getSharedCompactCoordinator().notePrompted(ctx, PLANNING_SOURCE);
+			return delivery;
 		} catch (error) {
 			pi.logger.warn("todo-ng user-message reminder failed", { error: errorText(error) });
 		}
@@ -299,6 +308,25 @@ export function registerPlanning(pi: ExtensionAPI): void {
 	});
 	pi.on("turn_end", (_event, ctx) => settled(ctx));
 
+	const dueAfterCompaction = (ctx: CompactHostContext): string[] => {
+		try {
+			const session = sessionOf(ctx.agent.id);
+			if (session === undefined) return [];
+			const project = readProjectConfig(QUIET, ctx.cwd);
+			if (!tracksTodo(session, ctx.agent, project)) return [];
+			const moment = momentOf(session, project);
+			if (moment.facts.planning.recovered) return [];
+			const reminder = recovery(moment);
+			const due = deltas.atPrompt(ctx, { kind: "text", body: reminder.body });
+			if (due === undefined) return [];
+			recordDelivery(session, reminder);
+			return [due.message.content];
+		} catch (error) {
+			pi.logger.warn("todo-ng post-compaction snapshot failed", { error: errorText(error) });
+			return [];
+		}
+	};
+
 	registerCompactHandoff(
 		pi,
 		defineStatefulHarnessHandoff({
@@ -315,11 +343,12 @@ export function registerPlanning(pi: ExtensionAPI): void {
 				};
 			},
 			renderCompactPromptClaim(s) {
-				return `\`omp-todo-ng\` (\`source="${PLANNING_SOURCE}"\`) owns the active todo list (${s.phases} phases, ${s.items} items) and automatically restores the full todo snapshot (\`FULL_PREAMBLE\`, including completed, abandoned, in-progress and pending items plus todo rules) on the first turn after compaction — NEVER summarize todo items, time budgets, or todo rules.`;
+				return `\`omp-todo-ng\` (\`source="${PLANNING_SOURCE}"\`) owns the active todo list (${s.phases} phases, ${s.items} items) and restores its goal, progress and open items before the first request after compaction — NEVER summarize todo items, time budgets, or todo rules.`;
 			},
 			renderPostCompactInjection() {
 				return { source: PLANNING_SOURCE, delivery: "plugin-managed" };
 			},
 		}),
 	);
+	deliverAfterCompaction(pi, PLANNING_SOURCE, dueAfterCompaction, pi.events);
 }
