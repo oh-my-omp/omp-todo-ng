@@ -1,6 +1,6 @@
 schema = 1
 id = "omp-todo-ng"
 name = "Todo NG"
-version = "0.5.1"
+version = "0.6.0"
 window = "window.luau"
 styles = ["todo-ng.css"]

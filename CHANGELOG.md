@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-26
+
 ### Breaking Changes
 
 - While the todo list is empty or every item is closed, every tool except `read`, `grep`, `glob`, `find` and `todo` is blocked, including `yield`, `ask`, `wait` and edits of `local://` files; `effects.editGate: false` still turns this off
