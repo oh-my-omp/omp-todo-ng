@@ -9,6 +9,7 @@
 
 ### Changed
 
+- Updated the shared copies of `compact-handoff.ts`, `context-delta.ts`, `internal-url.ts`, `tool-entry.ts` to oh-my-omp/shared@b91d813.
 - Overtime warnings, overdue reminders and the estimate-lock refusal ask for new todo items right after the bottleneck audit, before the approach change and the report
 
 ### Fixed
