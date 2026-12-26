@@ -1,14 +1,10 @@
 import { z } from "@oh-my-pi/omptype/zod";
-import { type AssistantMessage, completeSimple, type Model } from "@oh-my-pi/pi-ai";
-import { THINKING_EFFORTS } from "@oh-my-pi/pi-catalog";
-import type { Effort } from "@oh-my-pi/pi-catalog/effort";
+import { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import { resolveRoleChain } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
-import { MODEL_ROLE_IDS, roleCandidatePool } from "@oh-my-pi/pi-coding-agent/config/model-roles";
-import { kindOf } from "@oh-my-pi/pi-coding-agent/judgment";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { Shell } from "@oh-my-pi/pi-natives";
 import { logger } from "@oh-my-pi/pi-utils";
+import { runSharedCompletion } from "../omomp-shared/shared-llm.ts";
 import { errorText } from "./errors.ts";
 import { formatFullView } from "./format.ts";
 import { repositoryRoot } from "./git.ts";
@@ -16,11 +12,10 @@ import { allow, reject, type Transition, type TransitionGuard, type Verdict } fr
 import { type Completion, locate } from "./kernel.ts";
 import type { TailCheck, TailItemRule } from "./project-config.ts";
 
-export const JUDGE_ROLES = ["omp-todo-ng", "default"] as const;
+export const JUDGE_ROLES = ["omp-todo-ng", "smol"] as const;
 
 const OUTPUT_TAIL_CHARS = 4000;
 const GIT_SECTION_CHARS = 4000;
-const judgeEffort = (): Effort | undefined => THINKING_EFFORTS.find((effort) => effort === "low");
 
 type ShellCheck = Extract<TailCheck, { kind: "shell" }>;
 type JudgeCheck = Extract<TailCheck, { kind: "judge" }>;
@@ -28,8 +23,6 @@ type JudgeCheck = Extract<TailCheck, { kind: "judge" }>;
 export type CheckTarget = { readonly completion: Completion; readonly rule: TailItemRule; readonly check: TailCheck };
 
 type Settings = AgentSession["settings"];
-type Level = "off" | Effort;
-type Candidate = { readonly model: Model; readonly level: Level | undefined };
 
 export type JudgeReply =
 	| { readonly kind: "text"; readonly text: string; readonly model: string; readonly failures: readonly string[] }
@@ -147,30 +140,6 @@ export function judgeVerdict(target: CheckTarget, check: JudgeCheck, reply: Judg
 	}
 }
 
-const label = (model: Model): string => `${model.provider}/${model.id}`;
-
-function textOf(content: AssistantMessage["content"]): string {
-	return content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("");
-}
-
-function candidates(settings: Settings, registry: ExtensionContext["modelRegistry"]): Candidate[] {
-	const out: Candidate[] = [];
-	const seen = new Set<string>();
-	for (const role of JUDGE_ROLES) {
-		const builtIn = MODEL_ROLE_IDS.some((id) => id === role);
-		for (const candidate of resolveRoleChain(role, settings, roleCandidatePool(role, settings, registry))) {
-			if (!builtIn && !candidate.explicit) continue;
-			if (kindOf(candidate) !== "online") continue;
-			const key = label(candidate.model);
-			if (seen.has(key)) continue;
-			seen.add(key);
-			const level = candidate.thinkingLevel;
-			out.push({ model: candidate.model, level: level === "off" ? "off" : THINKING_EFFORTS.find((effort) => effort === level) });
-		}
-	}
-	return out;
-}
-
 async function askJudge(
 	host: ExtensionContext,
 	settings: Settings,
@@ -178,49 +147,37 @@ async function askJudge(
 	timeoutMs: number,
 	cancel: AbortSignal | undefined,
 ): Promise<JudgeReply> {
-	const failures: string[] = [];
-	const deadline = AbortSignal.timeout(timeoutMs);
-	const signal = cancel === undefined ? deadline : AbortSignal.any([cancel, deadline]);
-	const stopped = (): JudgeReply | null => (cancel?.aborted ? { kind: "cancelled" } : deadline.aborted ? { kind: "deadline" } : null);
-	try {
-		const models = candidates(settings, host.modelRegistry);
-		if (models.length === 0) return { kind: "no-model" };
-		for (const { model, level } of models) {
-			const halt = stopped();
-			if (halt !== null) return halt;
-			try {
-				const apiKey = host.modelRegistry.resolver(model);
-				const reply = await completeSimple(
-					model,
-					{ systemPrompt: [JUDGE_SYSTEM_PROMPT], messages: [{ role: "user", content: prompt, timestamp: Date.now() }] },
-					level === "off" ? { apiKey, disableReasoning: true, signal } : { apiKey, reasoning: level ?? judgeEffort(), signal },
-				);
-				switch (reply.stopReason) {
-					case "stop":
-						return { kind: "text", text: textOf(reply.content), model: label(model), failures };
-					case "length":
-					case "toolUse":
-						failures.push(`${label(model)}: ${reply.stopReason}`);
-						continue;
-					case "error":
-						failures.push(`${label(model)}: ${reply.errorMessage ?? "error"}`);
-						continue;
-					case "aborted":
-						return stopped() ?? { kind: "all-failed", failures: [...failures, `${label(model)}: aborted`] };
-					default: {
-						const unreachable: never = reply.stopReason;
-						throw new Error(`unknown stop reason: ${String(unreachable)}`);
-					}
-				}
-			} catch (error) {
-				const halt = stopped();
-				if (halt !== null) return halt;
-				failures.push(`${label(model)}: ${errorText(error)}`);
-			}
+	const result = await runSharedCompletion(host, {
+		slot: { kind: "smol", overrideRole: JUDGE_ROLES[0] },
+		systemPrompt: JUDGE_SYSTEM_PROMPT,
+		prompt,
+		timeoutMs,
+		signal: cancel,
+		defaultEffort: ThinkingLevel.Low,
+		settings,
+	});
+	switch (result.kind) {
+		case "ok":
+			return {
+				kind: "text",
+				text: result.text,
+				model: result.model,
+				failures: result.failures.map((failure) => `${failure.model}: ${failure.reason}`),
+			};
+		case "no-model":
+			return { kind: "no-model" };
+		case "deadline":
+			return { kind: "deadline" };
+		case "cancelled":
+			return { kind: "cancelled" };
+		case "all-failed":
+			return { kind: "all-failed", failures: result.failures.map((failure) => `${failure.model}: ${failure.reason}`) };
+		case "error":
+			return { kind: "error", error: result.error };
+		default: {
+			const unreachable: never = result;
+			return unreachable;
 		}
-		return { kind: "all-failed", failures };
-	} catch (error) {
-		return stopped() ?? { kind: "error", error: errorText(error) };
 	}
 }
 
