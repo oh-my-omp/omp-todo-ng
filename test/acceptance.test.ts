@@ -181,7 +181,7 @@ describe("judge check", () => {
 			],
 			[{ kind: "text", text: "looks fine to me", model: "p/m", failures: [] }, 'could not be parsed: "looks fine to me"'],
 			[{ kind: "text", text: '{"verdict":"maybe","reason":"unsure"}', model: "p/m", failures: [] }, "could not be parsed"],
-			[{ kind: "no-model" }, "no online model is bound to the model role @omp-todo-ng or default"],
+			[{ kind: "no-model" }, "no online model is bound to the model role @omp-todo-ng or smol"],
 			[{ kind: "deadline" }, "did not answer within 5000 ms"],
 			[{ kind: "cancelled" }, "cancelled before it answered"],
 			[{ kind: "all-failed", failures: ["p/a: 400", "p/b: 429"] }, "every judge model failed: p/a: 400; p/b: 429"],

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Migrated acceptance judge completion in `src/acceptance.ts` to `oh-my-omp/shared`'s `model-policy.ts` and `shared-llm.ts`, converging model fallback from `default` to `@smol` with optional machine-local `@omp-todo-ng` override ([#182](https://github.com/oh-my-omp/omp-todo-ng/issues/182)).
+
 ## [0.6.2] - 2026-12-26
 
 ### Changed
