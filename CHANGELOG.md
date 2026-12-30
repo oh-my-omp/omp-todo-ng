@@ -4,6 +4,7 @@
 
 ### Changed
 
+- Updated the shared copy of `compact-handoff.ts` to oh-my-omp/shared@756efe6.
 - Updated the shared copy of `host-stub.ts` to oh-my-omp/shared@c96d107.
 
 ## [0.6.3] - 2026-12-26
