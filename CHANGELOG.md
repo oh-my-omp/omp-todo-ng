@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Overtime warnings no longer tell the main agent to report through `out://`, which omp has removed; the report goes in assistant text
+
 ## [0.6.4] - 2026-12-31
 
 ### Changed
