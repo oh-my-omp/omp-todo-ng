@@ -95,7 +95,7 @@ function overtimeBody(
 			: "Do not passively wait: inspect running workers/jobs (proc://, the slowest child's history://, live logs) and check whether completed partial outputs can be processed now instead of blocking on a full swarm/job finish. If the root cause is still unproven, consult a subagent or escalate to the user.";
 	const report =
 		audience.kind === "main"
-			? "Report visibly to the user in assistant text (or out://) — NOT only in todo.explain or private thinking — stating:"
+			? "Report visibly to the user in assistant text — NOT only in todo.explain or private thinking — stating:"
 			: `${audience.parent === "delivered" ? "Your parent has already been notified of this overrun automatically (item, estimate, time spent); send it what the notice cannot know" : "Your parent has NOT been notified of this overrun; report it"} through ${TELL_PARENT}. Text in this transcript does not reach your parent. State:`;
 	return `${currentTimeLine(now)}
 ${header}${still}${escalation}

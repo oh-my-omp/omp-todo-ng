@@ -631,7 +631,7 @@ describe("overtime deadline scheduling", () => {
 				const emitted = warnings(fixture.manager);
 				expect(emitted).toHaveLength(3);
 				expect(emitted[0]?.content).toContain("proc://");
-				expect(emitted[0]?.content).toContain("out://");
+				expect(emitted[0]?.content).toContain("Report visibly to the user in assistant text");
 				expect(emitted[0]?.content).not.toContain("As a subagent");
 				expect(emitted[2]?.content).toContain("REPEAT OVERTIME FAILURE (#3;");
 				expect(emitted[2]?.content).toContain("STOP THE LOOP: 3 consecutive overruns");
@@ -646,7 +646,7 @@ describe("overtime deadline scheduling", () => {
 				await fixture.clock.advanceTo(epoch + 60_000);
 				const [warning] = warnings(fixture.manager);
 				expect(warning?.content).toContain("Your parent has NOT been notified of this overrun; report it through `write agent://parent`");
-				expect(warning?.content).not.toContain("out://");
+				expect(warning?.content).not.toContain("Report visibly to the user");
 			},
 			undefined,
 			subAgent,
