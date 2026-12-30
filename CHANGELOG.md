@@ -7,6 +7,10 @@
 - Updated the shared copy of `compact-handoff.ts` to oh-my-omp/shared@756efe6.
 - Updated the shared copy of `host-stub.ts` to oh-my-omp/shared@c96d107.
 
+### Fixed
+
+- On omp 19.8.15 and later, the todo snapshot again reaches the first request after a compaction when other plugins such as omp-config are installed ([oh-my-omp/omp-config#719](https://github.com/oh-my-omp/omp-config/issues/719)).
+
 ## [0.6.3] - 2026-12-26
 
 ### Changed

@@ -350,5 +350,5 @@ export function registerPlanning(pi: ExtensionAPI): void {
 			},
 		}),
 	);
-	deliverAfterCompaction(pi, PLANNING_SOURCE, dueAfterCompaction, pi.events);
+	deliverAfterCompaction(pi, PLANNING_SOURCE, dueAfterCompaction);
 }
